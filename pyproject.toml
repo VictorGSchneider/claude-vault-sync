@@ -1,0 +1,22 @@
+[project]
+name = "claude-vault-sync"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["curl_cffi", "mcp"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+claude-vault-sync = "claude_vault_sync.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

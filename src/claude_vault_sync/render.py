@@ -1,0 +1,92 @@
+import json
+import re
+import unicodedata
+
+TOOL_JSON_MAX = 300
+SLUG_MAX = 60
+EMPTY_TITLE = "Sem título"
+
+
+def slugify(title: str) -> str:
+    s = unicodedata.normalize("NFKD", title or "")
+    s = s.encode("ascii", "ignore").decode().lower()
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")[:SLUG_MAX].strip("-")
+    return s or "sem-titulo"
+
+
+def filename(conv: dict) -> str:
+    return f"{conv['created_at'][:10]}_{slugify(conv.get('name', ''))}_{conv['uuid'][:8]}.md"
+
+
+def _tool_use(b: dict) -> str:
+    head = f"> 🔧 **{b.get('name', '?')}**"
+    if b.get("message"):
+        head += f" — {b['message']}"
+    raw = json.dumps(b.get("input", {}), ensure_ascii=False)
+    if len(raw) > TOOL_JSON_MAX:
+        raw = raw[:TOOL_JSON_MAX] + "…"
+    return f"{head}\n> `{raw}`"
+
+
+def _block(b: dict) -> str | None:
+    t = b.get("type")
+    if t == "text":
+        return (b.get("text") or "").strip("\n") or None
+    if t == "thinking":
+        body = (b.get("thinking") or "").strip()
+        return f"<details><summary>Raciocínio</summary>\n\n{body}\n\n</details>"
+    if t == "tool_use":
+        return _tool_use(b)
+    if t == "tool_result":
+        n = len(b.get("content") or [])
+        return f"> ↳ resultado de **{b.get('name', '?')}** ({n} item(ns))"
+    return (b.get("text") or "").strip("\n") or None  # tipo desconhecido: preserva o texto
+
+
+def attachment_name(a: dict) -> str:
+    return a.get("file_name") or "sem-nome"
+
+
+def _message(m: dict, stem: str) -> str:
+    who = "## 👤 Humano" if m["sender"] == "human" else "## 🤖 Claude"
+    blocks = [_block(b) for b in m.get("content") or []]
+    for a in m.get("attachments") or []:
+        n = attachment_name(a)
+        lines = len((a.get("extracted_content") or "").splitlines())
+        blocks.append(f"**Anexo:** [[attachments/{stem}/{n}|{n}]] · {lines} linhas")
+    for f in m.get("files") or []:
+        blocks.append(f"🖼️ Arquivo: {f.get('file_name', '')} ({f.get('file_uuid', '')})")
+    body = "\n\n".join(x for x in blocks if x)
+    if not body and m.get("text"):
+        body = m["text"].strip("\n")
+    return f"{who}  \n<sub>{m['created_at']}</sub>\n\n{body}".rstrip("\n")
+
+
+def to_markdown(conv: dict) -> str:
+    created = conv["created_at"]
+    title = conv.get("name") or EMPTY_TITLE
+    projeto = conv.get("projeto")
+    out = [
+        "---",
+        "tags:",
+        "  - tipo/conversa",
+        f"  - data/{created[:4]}/{created[5:7]}",
+        f"  - origem/{'code' if projeto else 'web'}",
+        f"data: {created[:10]}",
+        *([f"projeto: {projeto}"] if projeto else []),
+        "---",
+        f"# {title}",
+        "",
+        f"- **Criada:** {created}",
+        f"- **Atualizada:** {conv['updated_at']}",
+        f"- **UUID:** {conv['uuid']}",
+        "",
+    ]
+    head = "\n".join(out) + "\n"
+    summary = (conv.get("summary") or "").strip()
+    if summary:
+        head += f"<details><summary>Resumo</summary>\n\n{summary}\n\n</details>\n\n"
+    head += "---\n\n"
+    stem = filename(conv)[:-3]
+    msgs = "\n\n".join(_message(m, stem) for m in conv.get("chat_messages") or [])
+    return head + (msgs + "\n" if msgs else "")
