@@ -41,3 +41,7 @@ de forma incremental.
 ```
 
 Alguns testes opcionais usam fixtures reais em `tests/fixtures/` (fora do git) e são pulados quando ausentes.
+
+## Licença
+
+GPL-3.0-only. Veja [`LICENSE`](LICENSE).
