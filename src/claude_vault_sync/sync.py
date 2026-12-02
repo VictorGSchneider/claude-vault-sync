@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .config import AuthError
+from .notes_meta import keep_meta
 from .client import BlockedError
 from .render import EMPTY_TITLE, attachment_name, filename, to_markdown
 from .state import State
@@ -68,14 +69,6 @@ def _scan(vault: Path) -> dict:
     return found
 
 
-def _keep_tema(old: str, new: str) -> str:
-    m = re.search(r"^tema: (.+)$", old, re.M)
-    if not m:
-        return new
-    t = m.group(1).strip()
-    return new.replace("---\ntags:\n", f"---\ntema: {t}\ntags:\n  - tema/{t}\n", 1)
-
-
 def _write_attachments(vault: Path, conv: dict, stem: str) -> None:
     c = conv["created_at"]
     seen: dict[str, int] = {}
@@ -132,7 +125,7 @@ def run_sync(client, vault: Path, state: State, limit: int = 50, dry_run: bool =
                 old = path.read_text()
                 if uuid not in old:
                     raise FileExistsError(f"{rel} pertence a outra conversa")
-                text = _keep_tema(old, text)
+                text = keep_meta(old, text)
             _atomic_write(path, text)
             _write_attachments(vault, conv, path.stem)
         except (AuthError, BlockedError):
