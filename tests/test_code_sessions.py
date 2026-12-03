@@ -135,3 +135,23 @@ def test_session_without_assistant_reply_is_none(tmp_path):
         user("<command-name>/resume</command-name>", "2026-12-01T10:00:01.000Z"),
     ], name="eeeeeeee-0000-0000-0000-000000000000")
     assert session_to_conv(f) is None
+
+
+def test_resync_keeps_tema_keywords_and_related_block(sess, tmp_path):
+    """Sessão ativa é reescrita a cada sync; tema, palavras-chave e links não podem se perder."""
+    from claude_vault_sync.notes_meta import END, START, read_meta, set_meta
+    projects = tmp_path / "proj"
+    vault = tmp_path / "vault"
+    (vault / "conversations").mkdir(parents=True)
+    st = State.load(tmp_path / "st.json")
+    run_code_sync(projects, vault, st)
+    note = next((vault / "conversations").glob("*/*/*.md"))
+    note.write_text(set_meta(note.read_text(), "programacao-e-dev", ["login", "bug"])
+                    + f"\n{START}\n## Relacionadas\n\n- [[outra|Outra]]\n{END}\n")
+    with sess.open("a") as f:  # a sessão continua: mais uma mensagem
+        f.write(user("e agora?", "2026-12-01T10:05:00.000Z") + "\n" + asst([{"type": "text", "text": "Feito."}], "2026-12-01T10:05:01.000Z") + "\n")
+    r = run_code_sync(projects, vault, State.load(st.path))
+    assert r.updated == 1
+    text = note.read_text()
+    assert "Feito." in text and read_meta(text) == ("programacao-e-dev", ["login", "bug"])
+    assert "[[outra|Outra]]" in text and text.count(START) == 1

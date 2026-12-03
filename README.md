@@ -34,6 +34,30 @@ Uma nota por conversa em `conversations/AAAA/MM/`, com as tags `origem/web` ou `
 Memórias em `memory/web/` (conta e projetos) e `memory/code/<projeto>/`. O índice de conversas é atualizado
 de forma incremental.
 
+## Ligar notas (`vault-link` e `/ligar-notas`)
+
+Liga as notas de **qualquer vault Markdown/Obsidian**, com ou sem divisão em pastas: o Claude lê as notas e decide tema,
+palavras-chave e título; o script grava tags, MOCs e `[[wikilinks]]` entre notas relacionadas. Não é um MCP: são um
+comando custom do Claude Code (`/ligar-notas [caminho-do-vault]`, em `~/.claude/commands/`) e o script `vault-link`.
+
+```bash
+vault-link --vault ~/MeuVault init --temas ideias,estudos   # cria .vault-link.json (opcional)
+vault-link --vault ~/MeuVault scan --limit 25               # notas pendentes, em JSON
+vault-link --vault ~/MeuVault apply --mapa mapa.json        # simula
+vault-link --vault ~/MeuVault apply --mapa mapa.json --write  # grava (faz backup antes)
+```
+
+O vault vem de `--vault`, de `$VAULT_LINK_VAULT` ou da pasta atual (a que tem `.obsidian`). O script cria o front matter
+(se faltar; aceita `tags: [a, b]` e `tags: a, b`), as tags `tema/…` e `kw/…`, o título `# …` das notas sem título, a pasta
+dos MOCs e o bloco `## Relacionadas`. Não move nem renomeia notas. Duas notas se ligam se compartilham pelo menos 2
+palavras-chave. Configuração em `<vault>/.vault-link.json`: `pastas`, `excluir`, `excluir_arquivos`, `temas`, `temas_livres`,
+`tema_vazio`, `criar_titulos`, `moc_dir`, `moc_nome`, `moc_titulo`, `moc_secao`, `moc_tag`, `symlinks_dir`,
+`secao_relacionadas`, `prop_tema`, `prop_palavras`, `tag_tema`, `tag_palavra`, `k`, `min_score`, `min_shared`,
+`excerpt_chars`, `excerpt_ignorar`, `campos_data`, `backup_dir`.
+
+O sync do claude.ai/Code preserva `tema`, `palavras-chave` e `Relacionadas` quando reescreve uma nota (com os nomes
+padrão de propriedades e tags).
+
 ## Testes
 
 ```bash

@@ -3,6 +3,7 @@ from pathlib import Path
 
 from .render import filename, to_markdown
 from .state import State
+from .notes_meta import keep_meta
 from .sync import SyncReport, _atomic_write, update_index
 
 TITLE_MAX = 60
@@ -117,7 +118,11 @@ def run_code_sync(projects_dir: Path, vault: Path, state: State, dry_run: bool =
             rep.updated += bool(known)
             continue
         try:
-            _atomic_write(Path(vault) / rel, to_markdown(conv))
+            path = Path(vault) / rel
+            text = to_markdown(conv)
+            if path.exists():  # sessão ativa é reescrita a cada sync: preserva tema, palavras-chave e links
+                text = keep_meta(path.read_text(), text)
+            _atomic_write(path, text)
         except Exception:
             rep.failed.append(conv["uuid"])
             continue

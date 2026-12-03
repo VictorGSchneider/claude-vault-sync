@@ -1,4 +1,4 @@
-from claude_vault_sync.notes_meta import END, START, get_block, keep_meta, read_meta, set_meta
+from claude_vault_sync.notes_meta import END, START, ensure_title, get_block, has_title, keep_meta, read_meta, set_meta
 
 BASE = "---\ntags:\n  - tipo/conversa\n  - origem/web\ndata: 2026-01-02\n---\n# Título\n\ncorpo\n"
 
@@ -31,7 +31,42 @@ def test_set_meta_dedupes_and_drops_empty_keywords():
 
 def test_read_meta_without_front_matter():
     assert read_meta("# só texto\n") == (None, [])
-    assert set_meta("# só texto\n", "a", ["x"]) == "# só texto\n"
+
+
+def test_set_meta_creates_front_matter_when_missing():
+    out = set_meta("# só texto\n", "a", ["x y"])
+    assert out == "---\ntema: a\npalavras-chave: [x-y]\ntags:\n  - tema/a\n  - kw/x-y\n---\n# só texto\n"
+    assert set_meta("# só texto\n") == "# só texto\n"  # nada a gravar, nada criado
+
+
+def test_set_meta_handles_inline_and_string_tags():
+    for line in ("tags: [velha, outra]", "tags: velha, outra", "tags: velha outra", "tags: '#velha', outra"):
+        out = set_meta(f"---\n{line}\ntitle: T\n---\ncorpo\n", "a", ["x"])
+        assert "tags:\n  - tema/a\n  - kw/x\n  - velha\n  - outra\n" in out, line
+        assert "title: T\n" in out and out.endswith("---\ncorpo\n")
+
+
+def test_set_meta_handles_unindented_list_and_front_matter_without_tags():
+    out = set_meta("---\ntags:\n- velha\n- tema/antigo\n---\nc\n", "a", [])
+    assert "tags:\n  - tema/a\n  - velha\n" in out and "antigo" not in out
+    out = set_meta("---\ntitle: T\n---\nc\n", "a", ["x"])
+    assert out == "---\ntema: a\npalavras-chave: [x]\ntags:\n  - tema/a\n  - kw/x\ntitle: T\n---\nc\n"
+
+
+def test_set_meta_custom_names():
+    out = set_meta(BASE, "a", ["x"], prop_tema="topic", prop_palavras="keywords", tag_tema="t", tag_palavra="k")
+    assert "topic: a\nkeywords: [x]\n" in out and "  - t/a\n  - k/x\n" in out
+    assert read_meta(out, "topic", "keywords") == ("a", ["x"])
+    assert set_meta(out, "b", ["y"], prop_tema="topic", prop_palavras="keywords", tag_tema="t", tag_palavra="k").count("t/") == 1
+
+
+def test_has_title_and_ensure_title():
+    assert has_title("# T\n\ncorpo") and has_title("---\ntags:\n  - a\n---\n\n# T\n")
+    assert has_title("---\ntitle: T\n---\ncorpo\n")
+    assert not has_title("corpo\n# depois\n") and not has_title("---\ntags: []\n---\ncorpo\n")
+    assert ensure_title("corpo\n", "Meu título") == "# Meu título\n\ncorpo\n"
+    assert ensure_title("---\ntags: []\n---\ncorpo\n", "T") == "---\ntags: []\n---\n# T\n\ncorpo\n"
+    assert ensure_title("# Já tem\n", "T") == "# Já tem\n"
 
 
 def test_keep_meta_restores_after_rewrite():

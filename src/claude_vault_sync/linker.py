@@ -1,11 +1,13 @@
-"""Liga as conversas do vault: temas e palavras-chave (decididos pelo Claude), MOCs, symlinks e links entre notas.
+"""Liga as notas de um vault Markdown: temas e palavras-chave (decididos pelo Claude), MOCs e links entre notas.
 
-O julgamento fica no comando /ligar-conversas (o Claude lê as conversas); aqui só há a parte mecânica e verificável.
+Funciona em qualquer vault, com ou sem divisão em pastas. O julgamento fica no comando /ligar-notas (o Claude lê as
+notas e decide); aqui só há a parte mecânica e verificável, configurada por `.vault-link.json` na raiz do vault.
 Por padrão `apply` só simula; grava com --write, depois de um backup.
 """
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import math
 import os
@@ -14,16 +16,84 @@ import sys
 import tarfile
 import time
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field, fields
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import VAULT
-from .notes_meta import END, START, get_block, read_meta, set_meta
+from .notes_meta import END, START, ensure_title, get_block, has_title, read_meta, set_meta
+from .render import slugify
 from .sync import _atomic_write
 
-EMPTY_THEME = "sem-conteudo"
-BACKUP_DIR = Path.home() / "Documents/Claude"
-_FM = re.compile(r"\A---\n.*?\n---\n", re.S)
+CONFIG_NAME = ".vault-link.json"
+_FM = re.compile(r"\A---\n(.*?)\n---(?:\n|\Z)", re.S)
+
+
+@dataclass
+class Config:
+    # quais notas entram: vazio = o vault inteiro (menos pastas ocultas, MOCs e symlinks)
+    pastas: list[str] = field(default_factory=list)
+    excluir: list[str] = field(default_factory=list)            # pastas (relativas ao vault) a ignorar
+    excluir_arquivos: list[str] = field(default_factory=list)   # padrões fnmatch no nome do arquivo
+    # temas
+    temas: list[str] = field(default_factory=list)              # lista fixa opcional; os já usados nas notas valem sempre
+    temas_livres: bool = True                                   # False: só temas conhecidos
+    tema_vazio: str | None = "sem-conteudo"                     # tema das notas sem conteúdo (não vão para o Claude)
+    # o que o script cria
+    criar_titulos: bool = True                                  # insere "# título" nas notas que não têm
+    moc_dir: str = "Temas"
+    moc_nome: str = "Tema — {tema}"                             # nome do arquivo do MOC
+    moc_titulo: str = "Tema — {tema}"                           # título (H1) de um MOC novo
+    moc_secao: str = "Notas"                                    # seção que o script mantém dentro do MOC
+    moc_tag: str = "tipo/tema"
+    symlinks_dir: str | None = None                             # ex.: "themes" cria themes/<tema>/ com symlinks
+    secao_relacionadas: str = "Relacionadas"
+    # nomes de propriedades e tags
+    prop_tema: str = "tema"
+    prop_palavras: str = "palavras-chave"
+    tag_tema: str = "tema"
+    tag_palavra: str = "kw"
+    # regras de ligação
+    k: int = 4
+    min_score: float = 2.0
+    min_shared: int = 2
+    # leitura
+    excerpt_chars: int = 1200
+    excerpt_ignorar: list[str] = field(default_factory=list)    # regex de linhas a ignorar no trecho enviado ao Claude
+    campos_data: list[str] = field(default_factory=lambda: ["data", "date", "created"])
+    backup_dir: str = "~/.local/state/vault-link/backups"
+
+    @classmethod
+    def carregar(cls, vault: Path, arquivo: Path | None = None) -> "Config":
+        f = Path(arquivo) if arquivo else vault / CONFIG_NAME
+        if not f.exists():
+            return cls()
+        data = json.loads(f.read_text())
+        bad = sorted(set(data) - {x.name for x in fields(cls)})
+        if bad:
+            raise ValueError(f"opção desconhecida em {f}: {', '.join(bad)}")
+        return cls(**data)
+
+
+def init_config(vault: Path, force: bool = False, **overrides) -> bool:
+    path = vault / CONFIG_NAME
+    if path.exists() and not force:
+        return False
+    vault.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(asdict(Config(**overrides)), ensure_ascii=False, indent=2) + "\n")
+    return True
+
+
+def resolve_vault(arg: Path | str | None) -> Path:
+    if arg:
+        return Path(arg).expanduser()
+    if os.environ.get("VAULT_LINK_VAULT"):
+        return Path(os.environ["VAULT_LINK_VAULT"]).expanduser()
+    here = Path.cwd()
+    for d in (here, *here.parents):
+        if (d / ".obsidian").is_dir():
+            return d
+    return VAULT
 
 
 @dataclass
@@ -35,62 +105,120 @@ class Note:
     origem: str
     date: str
     text: str
+    has_title: bool = True
 
 
-def _clean_title(title: str) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"[|\[\]]", "", title)).strip()
+def _prefix(rel: str, folder: str) -> bool:
+    f = folder.strip("/")
+    return rel == f or rel.startswith(f + "/")
 
 
-def load_notes(vault: Path) -> list[Note]:
+def _included(rel: str, cfg: Config) -> bool:
+    parts = rel.split("/")
+    if any(p.startswith(".") for p in parts):
+        return False
+    if any(e and _prefix(rel, e) for e in (*cfg.excluir, cfg.moc_dir, cfg.symlinks_dir or "")):
+        return False
+    if cfg.pastas and not any(rel.startswith(p.strip("/") + "/") for p in cfg.pastas):
+        return False
+    return not any(fnmatch.fnmatch(parts[-1], pat) for pat in cfg.excluir_arquivos)
+
+
+def _title(text: str, stem: str) -> str:
+    m = _FM.match(text)
+    body = text[m.end():] if m else text
+    h = re.search(r"^# (.+)$", body, re.M)
+    if h:
+        return h.group(1).strip()
+    t = re.search(r"^title:\s*(.+)$", m.group(1), re.M) if m else None
+    return t.group(1).strip().strip("'\"") if t else stem
+
+
+def _date(text: str, p: Path, cfg: Config) -> str:
+    m = _FM.match(text)
+    if m:
+        d = re.search(rf"^(?:{'|'.join(map(re.escape, cfg.campos_data))}):\s*['\"]?(\d{{4}}-\d{{2}}-\d{{2}})", m.group(1), re.M)
+        if d:
+            return d.group(1)
+    f = re.match(r"\d{4}-\d{2}-\d{2}", p.name)
+    return f.group(0) if f else datetime.fromtimestamp(p.stat().st_mtime, timezone.utc).strftime("%Y-%m-%d")
+
+
+def load_notes(vault: Path, cfg: Config) -> list[Note]:
     notes = []
-    for p in sorted((vault / "conversations").rglob("*.md")):
-        if p.name.endswith("Index.md"):
-            continue
-        text = p.read_text()
-        tema, kws = read_meta(text)
-        t = re.search(r"^# (.+)$", text, re.M)
-        o = re.search(r"origem/(\w+)", text.split("\n---\n", 2)[0] if text.startswith("---") else "")
-        notes.append(Note(p.relative_to(vault).as_posix(), t.group(1).strip() if t else p.stem, tema, kws,
-                          o.group(1) if o else "", p.name[:10], text))
-    return notes
+    for root, dirs, files in os.walk(vault):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in sorted(files):
+            p = Path(root) / name
+            rel = p.relative_to(vault).as_posix()
+            if not name.endswith(".md") or p.is_symlink() or not _included(rel, cfg):
+                continue
+            text = p.read_text()
+            tema, kws = read_meta(text, cfg.prop_tema, cfg.prop_palavras)
+            o = re.search(r"origem/(\w+)", text.split("\n---\n", 2)[0] if text.startswith("---") else "")
+            notes.append(Note(rel, _title(text, p.stem), tema, kws, o.group(1) if o else "", _date(text, p, cfg), text,
+                              has_title(text)))
+    return sorted(notes, key=lambda n: n.rel)
 
 
-def _theme_names(vault: Path) -> list[str]:
-    d = vault / "themes"
-    return sorted(p.name for p in d.iterdir() if p.is_dir()) if d.is_dir() else []
+def _theme_names(vault: Path, cfg: Config, notes: list[Note]) -> list[str]:
+    names = set(cfg.temas) | {n.tema for n in notes if n.tema}
+    if cfg.symlinks_dir and (vault / cfg.symlinks_dir).is_dir():
+        names |= {p.name for p in (vault / cfg.symlinks_dir).iterdir() if p.is_dir()}
+    names.discard(cfg.tema_vazio)
+    return sorted(names)
 
 
-def _excerpt(text: str, n: int = 1200) -> str:
-    body = _FM.sub("", text, count=1)
-    lines = [ln for ln in body.split("\n") if ln.strip() and not ln.startswith(("- **", "<sub>", "<details", "</details", "#"))
-             and ln.strip() != "---" and START not in ln and END not in ln]
-    return re.sub(r"\s+", " ", " ".join(lines))[:n]
+def _excerpt(text: str, cfg: Config) -> str:
+    m = _FM.match(text)
+    body = text[m.end():] if m else text
+    block = get_block(body)
+    if block:
+        body = body.replace(block, "")
+    ign = [re.compile(r) for r in cfg.excerpt_ignorar]
+    lines = [ln for ln in body.split("\n") if ln.strip() and not ln.startswith("# ") and not any(r.search(ln) for r in ign)]
+    return re.sub(r"\s+", " ", " ".join(lines))[: cfg.excerpt_chars]
 
 
-def scan(vault: Path, offset: int = 0, limit: int | None = None) -> dict:
-    notes = load_notes(vault)
+def scan(vault: Path, cfg: Config, offset: int = 0, limit: int | None = None) -> dict:
+    notes = load_notes(vault, cfg)
     vocab = Counter(k for n in notes for k in n.kws)
-    pend = [{"path": n.rel, "title": n.title, "origem": n.origem, "date": n.date, "tema": n.tema,
-             "excerpt": _excerpt(n.text)}
-            for n in notes if n.tema != EMPTY_THEME and (n.tema is None or not n.kws)]
-    return {"themes": _theme_names(vault), "vocabulario": dict(vocab.most_common(80)), "total_pendentes": len(pend),
-            "offset": offset, "pendentes": pend[offset : offset + limit if limit else None]}
+    pend = [{"path": n.rel, "title": n.title, "tem_titulo": n.has_title, "origem": n.origem, "date": n.date,
+             "tema": n.tema, "excerpt": _excerpt(n.text, cfg)}
+            for n in notes
+            if n.tema != cfg.tema_vazio and (n.tema is None or not n.kws or (cfg.criar_titulos and not n.has_title))]
+    return {"temas": _theme_names(vault, cfg, notes), "temas_livres": cfg.temas_livres, "tema_vazio": cfg.tema_vazio,
+            "criar_titulos": cfg.criar_titulos, "vocabulario": dict(vocab.most_common(80)),
+            "total_pendentes": len(pend), "offset": offset, "pendentes": pend[offset : offset + limit if limit else None]}
 
 
-def apply_mapping(vault: Path, mapping: dict, dry_run: bool = True) -> dict:
-    themes = set(_theme_names(vault))
-    root = (vault / "conversations").resolve()
+def apply_mapping(vault: Path, mapping: dict, cfg: Config, dry_run: bool = True) -> dict:
+    notes = {n.rel: n for n in load_notes(vault, cfg)}
+    known = set(_theme_names(vault, cfg, list(notes.values()))) | ({cfg.tema_vazio} if cfg.tema_vazio else set())
     done, rejected = [], []
+    root = vault.resolve()
     for rel, v in mapping.items():
-        p = (vault / rel).resolve()
-        tema = (v or {}).get("tema")
-        if root not in p.parents or p.suffix != ".md" or not p.is_file():
-            rejected.append((rel, "caminho fora de conversations/ ou inexistente"))
-        elif tema not in themes:
-            rejected.append((rel, f"tema desconhecido: {tema}"))
+        v = v or {}
+        try:
+            real = (vault / rel).resolve().relative_to(root).as_posix()
+        except ValueError:
+            real = None
+        if real is None or real not in notes:
+            rejected.append((rel, "fora do escopo do vault ou inexistente"))
+            continue
+        tema = slugify(v["tema"]) if v.get("tema") else None
+        if tema and not cfg.temas_livres and tema not in known:
+            rejected.append((rel, f"tema desconhecido: {v['tema']}"))
+        elif not tema and not notes[real].tema:
+            rejected.append((rel, "tema ausente"))
         else:
             if not dry_run:
-                _atomic_write(p, set_meta(p.read_text(), tema, v.get("palavras") or []))
+                p = vault / real
+                text = set_meta(p.read_text(), tema, v.get("palavras"), prop_tema=cfg.prop_tema,
+                                prop_palavras=cfg.prop_palavras, tag_tema=cfg.tag_tema, tag_palavra=cfg.tag_palavra)
+                if cfg.criar_titulos and v.get("titulo"):
+                    text = ensure_title(text, v["titulo"])
+                _atomic_write(p, text)
             done.append(rel)
     return {"aplicadas": done, "rejeitadas": rejected}
 
@@ -116,10 +244,10 @@ def compute_links(notes: list[Note], k: int = 4, min_score: float = 2.0, min_sha
 
 
 def _link(rel: str, title: str) -> str:
-    return f"[[{rel[:-3]}|{_clean_title(title)}]]"
+    return f"[[{rel[:-3]}|{re.sub(r'\s+', ' ', re.sub(r'[|\[\]]', '', title)).strip()}]]"
 
 
-def apply_links(vault: Path, notes: list[Note], links: dict, dry_run: bool = True) -> dict:
+def apply_links(vault: Path, notes: list[Note], links: dict, cfg: Config, dry_run: bool = True) -> dict:
     titles = {n.rel: n.title for n in notes}
     changed = 0
     for n in notes:
@@ -129,7 +257,7 @@ def apply_links(vault: Path, notes: list[Note], links: dict, dry_run: bool = Tru
         rel = links.get(n.rel, [])
         if rel:
             body = "\n".join(f"- {_link(r, titles[r])}" for r, _ in rel)
-            block = f"{START}\n## Relacionadas\n\n{body}\n{END}"
+            block = f"{START}\n## {cfg.secao_relacionadas}\n\n{body}\n{END}"
             new = text.replace(old, block) if old else text.rstrip("\n") + "\n\n" + block + "\n"
         elif old:
             a = text.index(old)
@@ -144,23 +272,25 @@ def apply_links(vault: Path, notes: list[Note], links: dict, dry_run: bool = Tru
     return {"alteradas": changed}
 
 
-def _moc_new(theme: str) -> str:
-    return (f"---\ntags:\n  - tipo/tema\n---\n# Tema — {theme}\n\n"
-            f"Notas marcadas com `#tema/{theme}`. Também aparecem em `themes/{theme}/` como symlinks.\n\n")
+def _moc_new(theme: str, cfg: Config) -> str:
+    intro = f"Notas marcadas com `#{cfg.tag_tema}/{theme}`."
+    if cfg.symlinks_dir:
+        intro += f" Também aparecem em `{cfg.symlinks_dir}/{theme}/` como symlinks, para ver fora do Obsidian."
+    return f"---\ntags:\n  - {cfg.moc_tag}\n---\n# {cfg.moc_titulo.format(tema=theme)}\n\n{intro}\n\n"
 
 
-def build_mocs(vault: Path, dry_run: bool = True, notes: list[Note] | None = None) -> dict:
+def build_mocs(vault: Path, cfg: Config, dry_run: bool = True, notes: list[Note] | None = None) -> dict:
     by: dict[str, list[Note]] = {}
-    for n in notes if notes is not None else load_notes(vault):
+    for n in notes if notes is not None else load_notes(vault, cfg):
         if n.tema:
             by.setdefault(n.tema, []).append(n)
     changed = 0
     for theme, ns in sorted(by.items()):
         ns.sort(key=lambda n: (n.date, n.title))
-        section = "## Conversas\n\n" + "\n".join(f"- {_link(n.rel, n.title)}" for n in ns) + "\n"
-        path = vault / "Theme Notes" / f"Theme — {theme}.md"
-        old = path.read_text() if path.exists() else _moc_new(theme)
-        m = re.search(r"^## Conversas\n.*?(?=^## |\Z)", old, re.M | re.S)
+        section = f"## {cfg.moc_secao}\n\n" + "\n".join(f"- {_link(n.rel, n.title)}" for n in ns) + "\n"
+        path = vault / cfg.moc_dir / f"{cfg.moc_nome.format(tema=theme)}.md"
+        old = path.read_text() if path.exists() else _moc_new(theme, cfg)
+        m = re.search(rf"^## {re.escape(cfg.moc_secao)}\n.*?(?=^## |\Z)", old, re.M | re.S)
         if m:
             tail = "\n" if m.end() < len(old) else ""
             new = old[: m.start()] + section + tail + old[m.end():]
@@ -174,73 +304,105 @@ def build_mocs(vault: Path, dry_run: bool = True, notes: list[Note] | None = Non
     return {"alterados": changed}
 
 
-def sync_symlinks(vault: Path, dry_run: bool = True, notes: list[Note] | None = None) -> dict:
-    notes = notes if notes is not None else load_notes(vault)
+def sync_symlinks(vault: Path, cfg: Config, dry_run: bool = True, notes: list[Note] | None = None) -> dict:
     created = removed = 0
-    for theme in _theme_names(vault):
-        d = vault / "themes" / theme
-        wanted = {Path(n.rel).name: n.rel for n in notes if n.tema == theme}
-        for p in d.iterdir():
-            if p.is_symlink() and not p.name.startswith("_") and p.name not in wanted:
-                removed += 1
-                if not dry_run:
-                    p.unlink()
+    if not cfg.symlinks_dir:
+        return {"criados": 0, "removidos": 0}
+    notes = notes if notes is not None else load_notes(vault, cfg)
+    base = vault / cfg.symlinks_dir
+    in_use = {n.tema for n in notes if n.tema}
+    existing = {p.name for p in base.iterdir() if p.is_dir()} if base.is_dir() else set()
+    for theme in sorted(in_use | existing):
+        d = base / theme
+        wanted: dict[str, str] = {}
+        for n in notes:
+            if n.tema == theme:
+                name = Path(n.rel).name
+                wanted[name if name not in wanted else n.rel.replace("/", "__")] = n.rel
+        if d.is_dir():
+            for p in d.iterdir():
+                if p.is_symlink() and not p.name.startswith("_") and p.name not in wanted:
+                    removed += 1
+                    if not dry_run:
+                        p.unlink()
         for name, rel in wanted.items():
             link = d / name
             if not link.is_symlink() and not link.exists():
                 created += 1
                 if not dry_run:
+                    d.mkdir(parents=True, exist_ok=True)
                     link.symlink_to(os.path.relpath(vault / rel, d))
     return {"criados": created, "removidos": removed}
 
 
-def backup(vault: Path, dest: Path) -> Path:
+def backup(vault: Path, cfg: Config, dest: Path) -> Path:
     dest.mkdir(parents=True, exist_ok=True)
     out = dest / f"vault-antes-ligar-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz"
     with tarfile.open(out, "w:gz") as tar:
-        for name in ("conversations", "Theme Notes", "themes"):
-            if (vault / name).exists():
+        for n in load_notes(vault, cfg):
+            tar.add(vault / n.rel, arcname=f"{vault.name}/{n.rel}")
+        for name in (cfg.moc_dir, cfg.symlinks_dir):
+            if name and (vault / name).exists():
                 tar.add(vault / name, arcname=f"{vault.name}/{name}")
     return out
 
 
+def _csv(s: str | None) -> list[str] | None:
+    return [x.strip() for x in s.split(",") if x.strip()] if s else None
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="vault-link")
-    ap.add_argument("--vault", type=Path, default=VAULT)
+    ap.add_argument("--vault", type=Path, help="pasta do vault (padrão: $VAULT_LINK_VAULT, ou o vault do diretório atual)")
+    ap.add_argument("--config", type=Path, help=f"arquivo de configuração (padrão: <vault>/{CONFIG_NAME})")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sc = sub.add_parser("scan", help="imprime em JSON as notas pendentes (sem tema ou sem palavras-chave)")
+    i = sub.add_parser("init", help=f"cria {CONFIG_NAME} com os padrões")
+    i.add_argument("--temas", help="temas iniciais, separados por vírgula")
+    i.add_argument("--pastas", help="restringe a estas pastas, separadas por vírgula (padrão: o vault inteiro)")
+    i.add_argument("--force", action="store_true")
+    sc = sub.add_parser("scan", help="imprime em JSON as notas pendentes (sem tema, sem palavras-chave ou sem título)")
     sc.add_argument("--offset", type=int, default=0)
     sc.add_argument("--limit", type=int, help="tamanho do lote (padrão: todas)")
-    a = sub.add_parser("apply", help="aplica o mapa, atualiza MOCs, symlinks e links entre notas")
-    a.add_argument("--mapa", type=Path, help='JSON {"<nota>": {"tema": "...", "palavras": ["..."]}}')
+    a = sub.add_parser("apply", help="aplica o mapa e atualiza MOCs, symlinks e links entre notas")
+    a.add_argument("--mapa", type=Path, help='JSON {"<nota>": {"tema": "...", "palavras": ["..."], "titulo": "..."}}')
     a.add_argument("--write", action="store_true", help="grava (padrão: só simula)")
-    a.add_argument("--k", type=int, default=4)
-    a.add_argument("--min-score", type=float, default=2.0)
-    a.add_argument("--backup-dir", type=Path, default=BACKUP_DIR)
+    a.add_argument("--k", type=int)
+    a.add_argument("--min-score", type=float)
+    a.add_argument("--backup-dir", type=Path)
     args = ap.parse_args(argv)
-    vault = args.vault
+    vault = resolve_vault(args.vault)
+    if args.cmd == "init":
+        over = {k: v for k, v in (("temas", _csv(args.temas)), ("pastas", _csv(args.pastas))) if v}
+        made = init_config(vault, force=args.force, **over)
+        print(f"{'criado' if made else 'já existe (use --force)'}: {vault / CONFIG_NAME}")
+        return 0
+    cfg = Config.carregar(vault, args.config)
     if args.cmd == "scan":
-        print(json.dumps(scan(vault, args.offset, args.limit), ensure_ascii=False))
+        print(json.dumps(scan(vault, cfg, args.offset, args.limit), ensure_ascii=False))
         return 0
     dry = not args.write
     if not dry:
-        print(f"backup: {backup(vault, args.backup_dir)}")
+        print(f"backup: {backup(vault, cfg, args.backup_dir or Path(cfg.backup_dir).expanduser())}")
+    mapping = {}
     if args.mapa:
         mapping = json.loads(args.mapa.read_text())
-        r = apply_mapping(vault, mapping, dry_run=dry)
+        r = apply_mapping(vault, mapping, cfg, dry_run=dry)
         print(f"temas/palavras-chave: {len(r['aplicadas'])} aplicadas, {len(r['rejeitadas'])} rejeitadas")
         for rel, why in r["rejeitadas"]:
             print(f"  rejeitada: {rel} — {why}")
-    notes = load_notes(vault)
-    if dry and args.mapa:  # a prévia considera o mapa como se já estivesse gravado
+    notes = load_notes(vault, cfg)
+    if dry and mapping:  # a prévia considera o mapa como se já estivesse gravado
+        ok = set(r["aplicadas"])
         for n in notes:
-            v = mapping.get(n.rel) if n.rel in set(r["aplicadas"]) else None
+            v = mapping.get(n.rel) if n.rel in ok else None
             if v:
-                n.tema, n.kws = v["tema"], read_meta(set_meta("---\ntags:\n---\n", None, v.get("palavras") or []))[1]
-    links = compute_links(notes, args.k, args.min_score)
-    print(f"links: {apply_links(vault, notes, links, dry_run=dry)['alteradas']} notas com 'Relacionadas' novas/alteradas")
-    print(f"MOCs: {build_mocs(vault, dry_run=dry, notes=notes)['alterados']} criados/alterados")
-    s = sync_symlinks(vault, dry_run=dry, notes=notes)
+                n.tema = slugify(v["tema"]) if v.get("tema") else n.tema
+                if v.get("palavras") is not None:
+                    n.kws = read_meta(set_meta("---\ntags:\n---\n", "x", v["palavras"]))[1]
+    links = compute_links(notes, args.k or cfg.k, args.min_score if args.min_score is not None else cfg.min_score, cfg.min_shared)
+    print(f"links: {apply_links(vault, notes, links, cfg, dry_run=dry)['alteradas']} notas com 'Relacionadas' novas/alteradas")
+    print(f"MOCs: {build_mocs(vault, cfg, dry_run=dry, notes=notes)['alterados']} criados/alterados")
+    s = sync_symlinks(vault, cfg, dry_run=dry, notes=notes)
     print(f"symlinks: +{s['criados']} / -{s['removidos']}")
     if dry:
         print("simulação: nada foi gravado (use --write)")
