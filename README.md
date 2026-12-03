@@ -153,8 +153,13 @@ How the sync behaves:
   already in the vault (their `uuid` and `atualizada` properties), so nothing is fetched twice.
 - **Never deletes.** If a conversation disappears from claude.ai, its note stays.
 - **Skips empty conversations** (no text, blocks, attachments or named files).
-- **Active Claude Code sessions** are rewritten at each sync. Your own `tema`, `palavras-chave` and `relacionadas`
-  (added by `vault-link`) are preserved across rewrites.
+- **Active Claude Code sessions are appended to, not recreated.** After each write the tool records the length and hash
+  of the generated body (in the state file). On the next sync, if the new body just continues the recorded one, only
+  the continuation is inserted, exactly where the generated text ended, and `atualizada` is updated. Anything you
+  added to the note (your own annotations, `vault-link` properties and blocks) stays where it is. If you edited the
+  generated text itself, the continuation goes to the end of the note and your edit is kept. When the history
+  really changed (a new session title, a rewritten transcript) or a note has no record yet, the note is regenerated
+  once; `tema`, `palavras-chave` and `relacionadas` are preserved in that case too.
 - **Attachments** with extracted text go to `attachments/<note-name>/<file>.md` and link back to the conversation.
 - **Index.** `conversations/Conversations Index.md` is updated incrementally, grouped by month.
 - **Memory** is mirrored one way: `memory/web/` (account and projects) and `memory/code/<project>/`.
@@ -234,7 +239,7 @@ is what the author uses. The `vault-link` ones can be renamed in its config (`pr
 
 ## 6. Keep it in sync automatically
 
-### Option A — a Claude Code hook (sync whenever you start Claude Code)
+### Option A — Claude Code hooks (sync when you start and when you finish a session)
 
 Add to `~/.claude/settings.json` (use absolute paths; the sync runs in the background and never blocks startup):
 
@@ -255,6 +260,23 @@ Add to `~/.claude/settings.json` (use absolute paths; the sync runs in the backg
     ]
   }
 }
+```
+
+To also save the session you just finished (so its last messages do not wait for the next start), add a `SessionEnd`
+hook next to `SessionStart`. It waits up to two minutes for any running sync, then runs in the background:
+
+```json
+"SessionEnd": [
+  {
+    "hooks": [
+      {
+        "type": "command",
+        "command": "setsid -f flock -w 120 $HOME/.cache/claude-vault-sync.lock claude-vault-sync run --code >/dev/null 2>&1 </dev/null",
+        "timeout": 5
+      }
+    ]
+  }
+]
 ```
 
 If the executables are not on the `PATH` seen by Claude Code, use their full paths (`/path/to/repo/.venv/bin/…`).
@@ -367,7 +389,7 @@ It changes only:
   matter if the note has none; it accepts `tags:` as a list, `[a, b]`, `a, b` and `a b`);
 - a `# Title` line, for notes that have no title (when `criar_titulos` is `true`);
 - the `relacionadas` property (or, with `relacionadas_em: "corpo"`, a block at the end of the note between
-  `<!-- vault-link:start -->` and `<!-- vault-link:end -->`);
+  `<!-- vault-link:start -->` and `<!-- vault-link:end -->`, each alone on its line; the same text quoted inside a sentence is ignored);
 - the managed section inside each theme MOC, and the optional `themes/<theme>/` symlinks.
 
 It never moves, renames or deletes your notes, and everything outside those spots is left byte-for-byte as it was.

@@ -139,3 +139,20 @@ def test_keep_meta_survives_obsidian_reformatting():
     old = BLOCK + f"\n{START}\n## R\n{END}\n"
     new = keep_meta(old, "---\ntags:\n  - tipo/conversa\n---\n# T\n")
     assert read_meta(new) == ("a", ["x", "y"])
+
+
+QUOTED = f'---\ntags: []\n---\n# T\n\nUm trecho de código: `START = "{START}"` e `END = "{END}"` na mesma conversa.\n\ncorpo\n'
+
+
+def test_markers_quoted_inside_text_are_not_a_block():
+    """Conversas sobre o próprio vault-link citam os marcadores; só vale marcador sozinho na linha."""
+    assert get_block(QUOTED) == ""
+    assert keep_meta(QUOTED, QUOTED + "x") == QUOTED + "x"
+    both_on_one_line = f"# T\n\n{START} {END}\n"
+    assert get_block(both_on_one_line) == ""
+
+
+def test_real_block_on_own_lines_still_found_even_after_quoted_text():
+    real = f"{START}\n## Relacionadas\n\n- [[a|A]]\n{END}"
+    text = QUOTED + "\n" + real + "\n"
+    assert get_block(text) == real

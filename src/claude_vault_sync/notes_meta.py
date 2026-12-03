@@ -178,9 +178,15 @@ def drop_block(text: str, block: str) -> str:
     return text[:a].rstrip("\n") + "\n" + (f"\n{after}\n" if after else "")
 
 
+_START_LINE = re.compile(rf"^{re.escape(START)}[ \t]*$", re.M)
+_END_LINE = re.compile(rf"^{re.escape(END)}[ \t]*$", re.M)
+
+
 def get_block(text: str) -> str:
-    a, b = text.find(START), text.find(END)
-    return text[a : b + len(END)] if 0 <= a < b else ""
+    """O bloco gerenciado: só vale com cada marcador sozinho na sua linha (conversas podem citar os marcadores)."""
+    a = _START_LINE.search(text)
+    b = _END_LINE.search(text, a.end()) if a else None
+    return text[a.start() : b.end()] if a and b else ""
 
 
 def keep_meta(old: str, new: str) -> str:
@@ -188,7 +194,7 @@ def keep_meta(old: str, new: str) -> str:
     t, k = read_meta(old)
     out = set_meta(new, t, k) if (t or k) else new
     block = get_block(old)
-    if block and START not in out:
+    if block and not get_block(out):
         out = out.rstrip("\n") + "\n\n" + block + "\n"
     related = read_related(old)
     if related and not read_related(out):

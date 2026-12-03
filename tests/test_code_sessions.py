@@ -155,3 +155,84 @@ def test_resync_keeps_tema_keywords_and_related_block(sess, tmp_path):
     text = note.read_text()
     assert "Feito." in text and read_meta(text) == ("programacao-e-dev", ["login", "bug"])
     assert "[[outra|Outra]]" in text and text.count(START) == 1
+
+
+def _env(sess, tmp_path):
+    projects, vault = tmp_path / "proj", tmp_path / "vault"
+    (vault / "conversations").mkdir(parents=True)
+    return projects, vault, State.load(tmp_path / "st.json")
+
+
+def _grow(sess, *lines):
+    with sess.open("a") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def _body(md):
+    from claude_vault_sync.notes_meta import _FM
+    return md[_FM.match(md).end():]
+
+
+def test_resync_inserts_continuation_before_the_users_footer(sess, tmp_path):
+    projects, vault, st = _env(sess, tmp_path)
+    run_code_sync(projects, vault, st)
+    note = next((vault / "conversations").glob("*/*/*.md"))
+    note.write_text(note.read_text() + "\nRODAPÉ MEU\n")                 # texto depois do gerado (ou bloco do vault-link)
+    _grow(sess, user("e agora?", "2026-12-01T10:05:00.000Z"), asst([{"type": "text", "text": "Feito."}], "2026-12-01T10:05:01.000Z"))
+    run_code_sync(projects, vault, State.load(st.path))
+    out = note.read_text()
+    assert out.count("RODAPÉ MEU") == 1 and "Feito." in out and out.index("Feito.") < out.index("RODAPÉ MEU")
+    assert out.count("conserta o login") == 1                             # nada duplicado
+    assert "atualizada: 2026-12-01T07:05:01" in out                       # propriedade atualizada (UTC-3)
+
+
+def test_resync_keeps_manual_edit_inside_generated_text_and_appends_at_end(sess, tmp_path):
+    projects, vault, st = _env(sess, tmp_path)
+    run_code_sync(projects, vault, st)
+    note = next((vault / "conversations").glob("*/*/*.md"))
+    note.write_text(note.read_text().replace("# Corrigir bug do login\n", "# Corrigir bug do login\n\nMINHA ANOTAÇÃO\n", 1))
+    _grow(sess, user("e agora?", "2026-12-01T10:05:00.000Z"), asst([{"type": "text", "text": "Feito."}], "2026-12-01T10:05:01.000Z"))
+    run_code_sync(projects, vault, State.load(st.path))
+    out = note.read_text()
+    assert out.count("MINHA ANOTAÇÃO") == 1 and out.count("conserta o login") == 1 and out.rstrip().endswith("Feito.")
+
+
+def test_appended_note_equals_a_fresh_render_when_untouched(sess, tmp_path):
+    """Também cobre a última mensagem do assistente crescendo por dentro (resultado de ferramenta + texto novo)."""
+    projects, vault, st = _env(sess, tmp_path)
+    run_code_sync(projects, vault, st)
+    _grow(sess, asst([{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls", "description": "lista"}}], "2026-12-01T10:06:00.000Z"),
+          line("user", timestamp="2026-12-01T10:06:01.000Z", message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "a\nb"}]}),
+          asst([{"type": "text", "text": "Listei."}], "2026-12-01T10:06:02.000Z"))
+    run_code_sync(projects, vault, State.load(st.path))
+    note = next((vault / "conversations").glob("*/*/*.md"))
+    assert _body(note.read_text()).rstrip("\n") == _body(to_markdown(session_to_conv(sess))).rstrip("\n")
+
+
+def test_title_change_falls_back_to_full_rewrite_keeping_meta(sess, tmp_path):
+    from claude_vault_sync.notes_meta import read_meta, set_meta
+    projects, vault, st = _env(sess, tmp_path)
+    run_code_sync(projects, vault, st)
+    note = next((vault / "conversations").glob("*/*/*.md"))
+    note.write_text(set_meta(note.read_text(), "dev", ["login"]))
+    _grow(sess, line("ai-title", aiTitle="Outro título"), user("mais", "2026-12-01T10:07:00.000Z"), reply("2026-12-01T10:07:01.000Z"))
+    run_code_sync(projects, vault, State.load(st.path))
+    out = note.read_text()
+    assert "# Outro título" in out and "# Corrigir bug do login" not in out and read_meta(out) == ("dev", ["login"])
+    assert _body(out).rstrip("\n") == _body(to_markdown(session_to_conv(sess))).rstrip("\n")
+    _grow(sess, user("e mais", "2026-12-01T10:08:00.000Z"), reply("2026-12-01T10:08:01.000Z"))      # e volta a anexar
+    run_code_sync(projects, vault, State.load(st.path))
+    assert note.read_text().count("# Outro título") == 1 and "e mais" in note.read_text()
+
+
+def test_note_without_record_is_rewritten_once_then_appended(sess, tmp_path):
+    projects, vault, st = _env(sess, tmp_path)
+    run_code_sync(projects, vault, st)
+    st2 = State.load(st.path)
+    st2.data.pop("code_bodies", None)                                    # notas antigas não têm registro
+    st2.save()
+    _grow(sess, user("a", "2026-12-01T10:09:00.000Z"), reply("2026-12-01T10:09:01.000Z"))
+    run_code_sync(projects, vault, State.load(st.path))
+    assert State.load(st.path).data["code_bodies"][S]["n"] > 0
+    note = next((vault / "conversations").glob("*/*/*.md"))
+    assert _body(note.read_text()).rstrip("\n") == _body(to_markdown(session_to_conv(sess))).rstrip("\n")

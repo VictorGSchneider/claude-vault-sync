@@ -1,9 +1,10 @@
+import hashlib
 import json
 from pathlib import Path
 
-from .render import rel_path, to_markdown
+from .notes_meta import _FM, keep_meta, set_props
+from .render import local_iso, rel_path, to_markdown
 from .state import State
-from .notes_meta import keep_meta
 from .sync import SyncReport, _atomic_write, update_index
 
 TITLE_MAX = 60
@@ -94,6 +95,37 @@ def session_to_conv(path: Path) -> dict | None:
     }
 
 
+def _split(md: str) -> tuple[str, str]:
+    m = _FM.match(md)
+    return (md[:m.end()], md[m.end():]) if m else ("", md)
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _write_session_note(path: Path, conv: dict, rec: dict | None) -> dict:
+    """Grava a nota de uma sessão e devolve o registro {n, sha} do corpo gerado.
+
+    Se o corpo já gravado (registrado pelo tamanho e hash) é um prefixo do novo, só a continuação é inserida no ponto
+    em que o texto gerado terminava: anotações do usuário e blocos do vault-link ficam onde estão. Se o histórico
+    mudou (título novo, sessão reescrita) ou não há registro, a nota é regerada (preservando tema, palavras e links).
+    """
+    text = to_markdown(conv)
+    new_body = _split(text)[1].rstrip("\n")
+    if path.exists() and rec and len(new_body) >= rec["n"] and _sha(new_body[:rec["n"]]) == rec["sha"]:
+        head, cur = _split(path.read_text())
+        if _sha(cur[:rec["n"]]) == rec["sha"]:  # o usuário não mexeu no que foi gerado: insere no ponto exato
+            out = head + cur[:rec["n"]] + new_body[rec["n"]:] + cur[rec["n"]:]
+        else:                                   # mexeu: a continuação vai para o fim, nada é perdido
+            out = path.read_text().rstrip("\n") + new_body[rec["n"]:] + "\n"
+        out = set_props(out, {"atualizada": local_iso(conv["updated_at"])})
+    else:
+        out = keep_meta(path.read_text(), text) if path.exists() else text
+    _atomic_write(path, out)
+    return {"n": len(new_body), "sha": _sha(new_body)}
+
+
 def run_code_sync(projects_dir: Path, vault: Path, state: State, dry_run: bool = False) -> SyncReport:
     rep, touched = SyncReport(), []
     mt = state.data.setdefault("code_mtimes", {})
@@ -118,11 +150,8 @@ def run_code_sync(projects_dir: Path, vault: Path, state: State, dry_run: bool =
             rep.updated += bool(known)
             continue
         try:
-            path = Path(vault) / rel
-            text = to_markdown(conv)
-            if path.exists():  # sessão ativa é reescrita a cada sync: preserva tema, palavras-chave e links
-                text = keep_meta(path.read_text(), text)
-            _atomic_write(path, text)
+            bodies = state.data.setdefault("code_bodies", {})
+            bodies[conv["uuid"]] = _write_session_note(Path(vault) / rel, conv, bodies.get(conv["uuid"]))
         except Exception:
             rep.failed.append(conv["uuid"])
             continue
