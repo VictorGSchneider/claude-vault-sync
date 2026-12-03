@@ -3,11 +3,13 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
+from . import config
+from .client import BlockedError
 from .config import AuthError
 from .notes_meta import keep_meta
-from .client import BlockedError
-from .render import EMPTY_TITLE, attachment_name, filename, to_markdown
+from .render import EMPTY_TITLE, attachment_name, filename, local_date, rel_path, to_markdown
 from .state import State
 
 INDEX_NAME = "Conversations Index.md"
@@ -16,9 +18,8 @@ INDEX_HEAD = (
     "Uma por arquivo, em `AAAA/MM/`. Do mais recente para o mais antigo. "
     "O número é a quantidade de mensagens (0 = vazia no export).\n\n"
 )
-_UUID = re.compile(r"^- \*\*UUID:\*\* (\S+)", re.M)
-_UPD = re.compile(r"^- \*\*Atualizada:\*\* (\S+)", re.M)
-_CRE = re.compile(r"^- \*\*Criada:\*\* (\S+)", re.M)
+_UUID = re.compile(r"^(?:uuid: |- \*\*UUID:\*\* )(\S+)", re.M)  # propriedade (atual) ou linha do corpo (notas antigas)
+_UPD = re.compile(r"^(?:atualizada: |- \*\*Atualizada:\*\* )(\S+)", re.M)
 _TITLE = re.compile(r"^# (.*)$", re.M)
 
 
@@ -31,7 +32,9 @@ class SyncReport:
 
 
 def _ts(s: str) -> datetime:
-    return datetime.fromisoformat(s)
+    """Instante em segundos. Sem fuso (propriedade `atualizada`, horário local) vale o fuso da máquina."""
+    d = datetime.fromisoformat(s)
+    return (d if d.tzinfo else d.replace(tzinfo=ZoneInfo(config.TIMEZONE))).replace(microsecond=0)
 
 
 def is_empty(conv: dict) -> bool:
@@ -70,7 +73,7 @@ def _scan(vault: Path) -> dict:
 
 
 def _write_attachments(vault: Path, conv: dict, stem: str) -> None:
-    c = conv["created_at"]
+    c = local_date(conv["created_at"])
     seen: dict[str, int] = {}
     for m in conv.get("chat_messages") or []:
         for a in m.get("attachments") or []:
@@ -82,7 +85,7 @@ def _write_attachments(vault: Path, conv: dict, stem: str) -> None:
             fn = name if seen[name] == 1 else f"{name} ({seen[name]})"
             title = conv.get("name") or EMPTY_TITLE
             body = (
-                f"---\ntags:\n  - tipo/anexo\n  - data/{c[:4]}/{c[5:7]}\ndata: {c[:10]}\n---\n"
+                f"---\ntags:\n  - tipo/anexo\n  - data/{c[:4]}/{c[5:7]}\ndata: {c}\n---\n"
                 f"# {name}\n\nAnexo da conversa [[conversations/{c[:4]}/{c[5:7]}/{stem}|{title}]]"
                 f" · {len(text.splitlines())} linhas · {len(text)} caracteres\n\n```\n{text}\n```\n"
             )
@@ -118,7 +121,7 @@ def run_sync(client, vault: Path, state: State, limit: int = 50, dry_run: bool =
                 state.save()
                 rep.skipped += 1
                 continue
-            rel = state.path_of(uuid) or f"conversations/{conv['created_at'][:4]}/{conv['created_at'][5:7]}/{filename(conv)}"
+            rel = state.path_of(uuid) or rel_path(conv)
             path = vault / rel
             text = to_markdown(conv)
             if path.exists():
@@ -152,23 +155,43 @@ def _entry(conv: dict, rel: str) -> str:
     return f"- {p.name[:10]} — [{title}]({p.parent.parent.name}/{p.parent.name}/{p.name}) · {n}"
 
 
-def update_index(vault: Path, entries: list) -> None:
-    """Insere/substitui só as linhas de `entries` [(conv, relpath)]; preserva o resto."""
-    path = Path(vault) / "conversations" / INDEX_NAME
-    text = path.read_text() if path.is_file() else INDEX_HEAD
-    head, _, rest = text.partition("\n## ")
+def _render_index(head: str, months: dict[str, list[str]]) -> str:
+    out = [head if head.endswith("\n") else head + "\n"]
+    for month in sorted(months, reverse=True):
+        lines = sorted(months[month], key=lambda l: l[2:12], reverse=True)  # estável
+        out.append(f"\n## {month}\n\n" + "".join(l + "\n" for l in lines))
+    return "".join(out)
+
+
+def _index_months(rest: str) -> dict[str, list[str]]:
     months: dict[str, list[str]] = {}
     for block in (("## " + rest).split("\n## ") if rest else []):
         block = block.removeprefix("## ")
         title, _, body = block.partition("\n")
         months[title.strip()] = [l for l in body.splitlines() if l.startswith("- ")]
+    return months
+
+
+def regroup_index(text: str) -> str:
+    """Reagrupa as linhas do índice pelo mês do caminho do link (depois de notas mudarem de pasta)."""
+    head, _, rest = text.partition("\n## ")
+    months: dict[str, list[str]] = {}
+    for lines in _index_months(rest).values():
+        for l in lines:
+            m = re.search(r"\((\d{4})/(\d\d)/", l)
+            months.setdefault(f"{m[1]}-{m[2]}" if m else "outros", []).append(l)
+    return _render_index(head, months)
+
+
+def update_index(vault: Path, entries: list) -> None:
+    """Insere/substitui só as linhas de `entries` [(conv, relpath)]; preserva o resto."""
+    path = Path(vault) / "conversations" / INDEX_NAME
+    text = path.read_text() if path.is_file() else INDEX_HEAD
+    head, _, rest = text.partition("\n## ")
+    months = _index_months(rest)
     for conv, rel in entries:
         p = Path(rel)
         month, name = f"{p.parent.parent.name}-{p.parent.name}", p.name
         lines = [l for l in months.get(month, []) if f"/{name})" not in l]
         months[month] = [_entry(conv, rel)] + lines
-    out = [head if head.endswith("\n") else head + "\n"]
-    for month in sorted(months, reverse=True):
-        lines = sorted(months[month], key=lambda l: l[2:12], reverse=True)  # estável
-        out.append(f"\n## {month}\n\n" + "".join(l + "\n" for l in lines))
-    _atomic_write(path, "".join(out))
+    _atomic_write(path, _render_index(head, months))

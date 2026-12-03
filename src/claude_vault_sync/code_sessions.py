@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from .render import filename, to_markdown
+from .render import rel_path, to_markdown
 from .state import State
 from .notes_meta import keep_meta
 from .sync import SyncReport, _atomic_write, update_index
@@ -112,7 +112,7 @@ def run_code_sync(projects_dir: Path, vault: Path, state: State, dry_run: bool =
             rep.skipped += 1
             continue
         known = state.get(conv["uuid"])
-        rel = state.path_of(conv["uuid"]) or f"conversations/{conv['created_at'][:4]}/{conv['created_at'][5:7]}/{filename(conv)}"
+        rel = state.path_of(conv["uuid"]) or rel_path(conv)
         if dry_run:
             rep.new += not known
             rep.updated += bool(known)

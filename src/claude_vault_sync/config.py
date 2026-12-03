@@ -3,9 +3,10 @@ import stat
 from pathlib import Path
 
 SESSION_FILE = Path.home() / ".config/claude-vault-sync/session"
-VAULT = Path.home() / "Documents/claude-vault"
+VAULT = Path(os.environ.get("CLAUDE_VAULT_DIR") or Path.home() / "Documents/claude-vault").expanduser()
 CODE_PROJECTS = Path.home() / ".claude/projects"
 STATE_FILE = Path.home() / ".local/state/claude-vault-sync/state.json"
+TIMEZONE = os.environ.get("CLAUDE_VAULT_TZ", "").strip() or "America/Sao_Paulo"  # fuso das datas/horas das notas
 ENV_VAR = "CLAUDE_VAULT_SESSION_KEY"
 RENEW_HINT = "Rode `claude-vault-session` e cole o novo sessionKey do claude.ai."
 

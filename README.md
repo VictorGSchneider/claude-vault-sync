@@ -30,6 +30,9 @@ Tools MCP: `sync_conversations`, `sync_code_sessions`, `sync_status`, `search_va
 
 ## Notas geradas
 
+Cada nota traz, no front matter, `criada`, `atualizada` (horário local, com segundos), `uuid` e `origem`. Tudo é em horário local: `<sub>` das mensagens, `data:`, tag `data/AAAA/MM`, pasta de mês e prefixo do nome do arquivo. O fuso é fixo (padrão `America/Sao_Paulo`; mude com a variável `CLAUDE_VAULT_TZ` ou `config.TIMEZONE`), não o do relógio da máquina. Notas no formato antigo
+(com essas linhas no corpo, datas em UTC) migram com `claude-vault-sync migrate` (simula; `--write` faz backup, converte horários, renomeia arquivos/pastas de anexos cujo dia muda e corrige links, índice e estado).
+
 Uma nota por conversa em `conversations/AAAA/MM/`, com as tags `origem/web` ou `origem/code`.
 Memórias em `memory/web/` (conta e projetos) e `memory/code/<projeto>/`. O índice de conversas é atualizado
 de forma incremental.
@@ -49,13 +52,13 @@ vault-link --vault ~/MeuVault apply --mapa mapa.json --write  # grava (faz backu
 
 O vault vem de `--vault`, de `$VAULT_LINK_VAULT` ou da pasta atual (a que tem `.obsidian`). O script cria o front matter
 (se faltar; aceita `tags: [a, b]` e `tags: a, b`), as tags `tema/…` e `kw/…`, o título `# …` das notas sem título, a pasta
-dos MOCs e o bloco `## Relacionadas`. Não move nem renomeia notas. Duas notas se ligam se compartilham pelo menos 2
+dos MOCs e os links `relacionadas` (propriedade do front matter; `relacionadas_em: corpo` usa uma seção `## Relacionadas` no fim da nota). Não move nem renomeia notas. Duas notas se ligam se compartilham pelo menos 2
 palavras-chave. Configuração em `<vault>/.vault-link.json`: `pastas`, `excluir`, `excluir_arquivos`, `temas`, `temas_livres`,
 `tema_vazio`, `criar_titulos`, `moc_dir`, `moc_nome`, `moc_titulo`, `moc_secao`, `moc_tag`, `symlinks_dir`,
-`secao_relacionadas`, `prop_tema`, `prop_palavras`, `tag_tema`, `tag_palavra`, `k`, `min_score`, `min_shared`,
+`relacionadas_em`, `prop_relacionadas`, `secao_relacionadas`, `prop_tema`, `prop_palavras`, `tag_tema`, `tag_palavra`, `k`, `min_score`, `min_shared`,
 `excerpt_chars`, `excerpt_ignorar`, `campos_data`, `backup_dir`.
 
-O sync do claude.ai/Code preserva `tema`, `palavras-chave` e `Relacionadas` quando reescreve uma nota (com os nomes
+O sync do claude.ai/Code preserva `tema`, `palavras-chave` e `relacionadas` quando reescreve uma nota (com os nomes
 padrão de propriedades e tags).
 
 ## Testes

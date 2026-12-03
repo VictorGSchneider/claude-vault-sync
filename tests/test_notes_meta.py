@@ -1,4 +1,5 @@
-from claude_vault_sync.notes_meta import END, START, ensure_title, get_block, has_title, keep_meta, read_meta, set_meta
+from claude_vault_sync.notes_meta import (END, START, ensure_title, get_block, has_title, keep_meta, read_meta, read_related,
+                                          set_meta, set_props, set_related)
 
 BASE = "---\ntags:\n  - tipo/conversa\n  - origem/web\ndata: 2026-01-02\n---\n# Título\n\ncorpo\n"
 
@@ -78,3 +79,63 @@ def test_keep_meta_restores_after_rewrite():
 
 def test_keep_meta_noop_without_metadata():
     assert keep_meta(BASE, BASE + "x") == BASE + "x"
+
+
+def test_set_props_adds_and_replaces_scalars():
+    out = set_props(BASE, {"criada": "2026-01-02T00:04:05", "uuid": "abc"})
+    assert "data: 2026-01-02\ncriada: 2026-01-02T00:04:05\nuuid: abc\n---\n# Título" in out
+    again = set_props(out, {"uuid": "xyz", "criada": "2026-01-02T00:04:05"})
+    assert again.count("uuid:") == 1 and "uuid: xyz" in again and again.count("criada:") == 1
+    assert set_props(again, {"uuid": "xyz"}) == again
+    assert set_props("# sem fm\n", {"a": "1"}) == "---\na: 1\n---\n# sem fm\n"
+    assert set_props(BASE, {}) == BASE
+
+
+def test_set_related_roundtrip_and_removal():
+    links = ["[[a/b|B]]", "[[c|C com espaço]]"]
+    out = set_related(BASE, links)
+    assert 'relacionadas:\n  - "[[a/b|B]]"\n  - "[[c|C com espaço]]"\ntags:\n' in out
+    assert read_related(out) == links
+    assert set_related(out, links) == out                      # idempotente
+    assert read_related(set_related(out, ["[[x|X]]"])) == ["[[x|X]]"]
+    cleared = set_related(out, [])
+    assert "relacionadas" not in cleared and cleared == BASE
+    assert set_related(BASE, []) == BASE
+    assert read_related("# sem fm\n") == [] and set_related("# t\n", ["[[a|A]]"]).startswith('---\nrelacionadas:\n  - "[[a|A]]"\n---\n# t')
+
+
+def test_set_related_custom_name_and_tags_untouched():
+    out = set_related(set_meta(BASE, "a", ["x"]), ["[[n|N]]"], prop="see-also")
+    assert read_related(out, "see-also") == ["[[n|N]]"] and read_related(out) == []
+    assert read_meta(out) == ("a", ["x"]) and "  - tema/a\n  - kw/x\n  - tipo/conversa\n" in out
+
+
+def test_keep_meta_restores_related_property():
+    old = set_related(set_meta(BASE, "a", ["x"]), ["[[n|N]]"])
+    new = keep_meta(old, BASE.replace("corpo", "novo"))
+    assert read_related(new) == ["[[n|N]]"] and read_meta(new) == ("a", ["x"]) and "novo" in new
+    assert keep_meta(old, set_related(BASE, ["[[z|Z]]"])).count("relacionadas:") == 1  # não duplica se a nota nova já tem
+
+
+BLOCK = "---\ntema: a\npalavras-chave:\n  - x\n  - y\ntags:\n  - tipo/conversa\n---\ncorpo\n"
+
+
+def test_keywords_in_block_form_are_read_and_replaced_cleanly():
+    """O Obsidian reescreve listas do front matter em várias linhas; as duas formas têm que valer."""
+    assert read_meta(BLOCK) == ("a", ["x", "y"])
+    out = set_meta(BLOCK, "a", ["z"])
+    assert read_meta(out) == ("a", ["z"]) and "  - x\n" not in out and "  - y\n" not in out and out.count("palavras-chave") == 1
+    again = set_meta(BLOCK)  # sem argumentos: mantém o que já tem, em forma normalizada
+    assert read_meta(again) == ("a", ["x", "y"]) and "palavras-chave: [x, y]\n" in again
+
+
+def test_keywords_unquoted_comma_and_quoted_forms():
+    assert read_meta("---\npalavras-chave: x, y\n---\n")[1] == ["x", "y"]
+    assert read_meta('---\npalavras-chave:\n  - "x"\n  - \'y\'\n---\n')[1] == ["x", "y"]
+    assert read_meta("---\npalavras-chave: []\n---\n")[1] == []
+
+
+def test_keep_meta_survives_obsidian_reformatting():
+    old = BLOCK + f"\n{START}\n## R\n{END}\n"
+    new = keep_meta(old, "---\ntags:\n  - tipo/conversa\n---\n# T\n")
+    assert read_meta(new) == ("a", ["x", "y"])

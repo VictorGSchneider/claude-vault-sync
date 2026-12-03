@@ -134,6 +134,37 @@ def test_existing_vault_notes_are_seeded_into_state(env):
     assert fake.fetched == [] and r.skipped == 1
 
 
+def test_seeding_accepts_legacy_body_metadata_and_local_time(env):
+    """Nota antiga (UUID/Atualizada no corpo, UTC) e nota nova (propriedades, horário local) valem o mesmo."""
+    vault, st = env
+    c = mk(A, "Legada", updated="2026-12-01T10:00:00.500000Z")  # 07:00:00 local; o estado tem ms, a nota não
+    d = vault / "conversations/2026/12"
+    d.mkdir(parents=True)
+    (d / filename(c)).write_text(
+        "---\ntags:\n  - tipo/conversa\n---\n# Legada\n\n- **Criada:** 2026-12-01T09:00:00.000000Z\n"
+        "- **Atualizada:** 2026-12-01T10:00:00.500000Z\n" + f"- **UUID:** {A}\n\ncorpo\n")
+    fake = Fake([c])
+    assert run_sync(fake, vault, st).skipped == 1 and fake.fetched == []
+    st2 = State.load(vault / "outro-estado.json")
+    from claude_vault_sync.render import to_markdown
+    (d / filename(c)).write_text(to_markdown(c))
+    fake2 = Fake([c])
+    assert run_sync(fake2, vault, st2).skipped == 1 and fake2.fetched == []  # 07:00:00 local == 10:00:00.5Z
+
+
+def test_changed_conversation_is_refetched_even_after_seeding_from_local_time(env):
+    vault, st = env
+    c = mk(A, "Velha", updated="2026-12-01T10:00:00.000000Z")
+    d = vault / "conversations/2026/12"
+    d.mkdir(parents=True)
+    from claude_vault_sync.render import to_markdown
+    (d / filename(c)).write_text(to_markdown(c))
+    newer = mk(A, "Velha", updated="2026-12-01T10:05:00.000000Z")
+    fake = Fake([newer])
+    r = run_sync(fake, vault, st)
+    assert fake.fetched == [A] and r.updated == 1
+
+
 def test_text_attachment_written_to_attachments_dir(env):
     vault, st = env
     att = [{"file_name": "script.sh", "extracted_content": "echo 1\necho 2\n"}]
@@ -200,3 +231,17 @@ def test_conversation_with_only_text_reply_is_not_empty(env):
     vault, st = env
     r = run_sync(Fake([mk(A, "Normal")]), vault, st)
     assert r.new == 1
+
+
+def test_note_folder_name_and_attachments_follow_local_date(env):
+    """01:30Z de 1º/mar é 22:30 de 28/fev em UTC-3: pasta, nome, anexo e índice usam o dia local."""
+    vault, st = env
+    att = [{"file_name": "a.sh", "extracted_content": "echo 1\n"}]
+    c = mk(A, "Tarde", created="2026-03-01T01:30:00.000000Z", updated="2026-03-01T02:00:00.000000Z", attachments=att)
+    run_sync(Fake([c]), vault, st)
+    note = next((vault / "conversations").rglob("*_tarde_*.md"))
+    assert note.parent.as_posix().endswith("conversations/2026/02") and note.name.startswith("2026-02-28_")
+    a = next((vault / "attachments").rglob("a.sh.md"))
+    assert a.parent.name == note.stem and "data: 2026-02-28\n" in a.read_text() and "data/2026/02" in a.read_text()
+    assert "conversations/2026/02/" + note.stem in a.read_text()
+    assert st.path_of(A) == f"conversations/2026/02/{note.name}"

@@ -11,6 +11,8 @@ dev = ["pytest"]
 
 [project.scripts]
 claude-vault-sync = "claude_vault_sync.cli:main"
+claude-vault-session = "claude_vault_sync.session_cmd:main"
+vault-link = "claude_vault_sync.linker:main"
 
 [build-system]
 requires = ["setuptools>=77"]

@@ -4,13 +4,14 @@ import os
 import pytest
 
 from claude_vault_sync import linker
-from claude_vault_sync.notes_meta import END, START, read_meta, set_meta
+from claude_vault_sync.notes_meta import END, START, read_meta, read_related, set_meta, set_related
 
 
 def cfg(**kw):
     """Configuração equivalente à do vault do claude (conversas em pasta, themes/ e Theme Notes/)."""
     base = dict(pastas=["conversations"], symlinks_dir="themes", moc_dir="Theme Notes", moc_nome="Theme — {tema}",
-                moc_titulo="Tema — {tema}", moc_secao="Conversas", temas_livres=False, excluir_arquivos=["*Index.md"])
+                moc_titulo="Tema — {tema}", moc_secao="Conversas", temas_livres=False, excluir_arquivos=["*Index.md"],
+                relacionadas_em="corpo")
     base.update(kw)
     return linker.Config(**base)
 
@@ -379,9 +380,10 @@ def test_cli_init_creates_config_and_end_to_end_on_vault_without_folders(tmp_pat
     assert linker.main(["--vault", str(v), "apply", "--mapa", str(mp), "--min-score", "0.1", "--write", "--backup-dir", str(bk)]) == 0
     capsys.readouterr()
     t1 = (v / n1).read_text()
-    assert t1.startswith("---\ntema: tecnologia\npalavras-chave: [docker, containers]\ntags:\n  - tema/tecnologia\n  - kw/docker\n  - kw/containers\n---\n# Docker\n")
-    assert "[[estudos/Compose|Compose]]" in t1 and START in t1
-    assert (v / "Receita.md").read_text().count("# Receita de bolo") == 1 and START not in (v / "Receita.md").read_text()
+    assert t1.startswith("---\ntema: tecnologia\npalavras-chave: [docker, containers]\nrelacionadas:\n")
+    assert "tags:\n  - tema/tecnologia\n  - kw/docker\n  - kw/containers\n---\n# Docker\n" in t1
+    assert read_related(t1) == ["[[estudos/Compose|Compose]]"] and START not in t1
+    assert (v / "Receita.md").read_text().count("# Receita de bolo") == 1 and "relacionadas" not in (v / "Receita.md").read_text()
     moc = (v / "Temas" / "Tema — tecnologia.md").read_text()
     assert "[[Docker|Docker]]" in moc and "[[estudos/Compose|Compose]]" in moc
     assert (v / "Temas" / "Tema — cozinha.md").exists() and not (v / "themes").exists()
@@ -389,3 +391,47 @@ def test_cli_init_creates_config_and_end_to_end_on_vault_without_folders(tmp_pat
     assert linker.main(["--vault", str(v), "apply", "--min-score", "0.1"]) == 0
     out = capsys.readouterr().out
     assert "links: 0 notas" in out and "MOCs: 0" in out and linker.scan(v, linker.Config.carregar(v))["total_pendentes"] == 0
+
+
+def test_apply_links_as_property_migrates_old_body_block_and_is_idempotent(tmp_path):
+    c = cfg(relacionadas_em="propriedade")
+    a = mk(tmp_path, "a", "A", tema="t", kws=["x", "y"])
+    b = mk(tmp_path, "b", 'B "aspas" | [x]', tema="t", kws=["x", "y"])
+    old = f"\n{START}\n## Relacionadas\n\n- [[velho|Velho]]\n{END}\n"
+    (tmp_path / a).write_text((tmp_path / a).read_text() + old)
+    notes = linker.load_notes(tmp_path, c)
+    links = linker.compute_links(notes, min_score=0.1)
+    assert linker.apply_links(tmp_path, notes, links, c, dry_run=True)["alteradas"] == 2
+    assert START in (tmp_path / a).read_text()                       # simulação não grava
+    assert linker.apply_links(tmp_path, notes, links, c, dry_run=False)["alteradas"] == 2
+    ta, tb = (tmp_path / a).read_text(), (tmp_path / b).read_text()
+    assert START not in ta and "Velho" not in ta and "## Relacionadas" not in ta
+    assert read_related(ta) == ["[[conversations/2026/05/b|B 'aspas' x]]"]
+    assert read_related(tb) == ["[[conversations/2026/05/a|A]]"] and '\\' not in tb.split("---")[1]
+    assert linker.apply_links(tmp_path, notes, links, c, dry_run=False)["alteradas"] == 0
+    assert read_meta(ta) == ("t", ["x", "y"])
+    assert linker.apply_links(tmp_path, notes, {}, c, dry_run=False)["alteradas"] == 2   # sem vizinhos: propriedade some
+    assert read_related((tmp_path / a).read_text()) == [] and "relacionadas" not in (tmp_path / a).read_text()
+
+
+def test_apply_links_switching_back_to_body_removes_property(tmp_path):
+    a = mk(tmp_path, "a", "A", tema="t", kws=["x", "y"])
+    mk(tmp_path, "b", "B", tema="t", kws=["x", "y"])
+    p = cfg(relacionadas_em="propriedade")
+    notes = linker.load_notes(tmp_path, p)
+    links = linker.compute_links(notes, min_score=0.1)
+    linker.apply_links(tmp_path, notes, links, p, dry_run=False)
+    assert read_related((tmp_path / a).read_text())
+    c = cfg(relacionadas_em="corpo")
+    linker.apply_links(tmp_path, linker.load_notes(tmp_path, c), links, c, dry_run=False)
+    t = (tmp_path / a).read_text()
+    assert read_related(t) == [] and START in t and "[[conversations/2026/05/b|B]]" in t
+
+
+def test_apply_links_custom_property_name(tmp_path):
+    a = mk(tmp_path, "a", "A", tema="t", kws=["x", "y"])
+    mk(tmp_path, "b", "B", tema="t", kws=["x", "y"])
+    c = cfg(relacionadas_em="propriedade", prop_relacionadas="veja-tambem")
+    notes = linker.load_notes(tmp_path, c)
+    linker.apply_links(tmp_path, notes, linker.compute_links(notes, min_score=0.1), c, dry_run=False)
+    assert read_related((tmp_path / a).read_text(), "veja-tambem") == ["[[conversations/2026/05/b|B]]"]

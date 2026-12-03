@@ -1,6 +1,10 @@
 import json
 import re
 import unicodedata
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from . import config
 
 TOOL_JSON_MAX = 300
 SLUG_MAX = 60
@@ -14,8 +18,29 @@ def slugify(title: str) -> str:
     return s or "sem-titulo"
 
 
+def local_dt(utc: str) -> datetime:
+    """'2026-12-02T16:35:47.026Z' (UTC, como a API devolve) -> datetime no fuso configurado."""
+    d = datetime.fromisoformat(utc.replace("Z", "+00:00"))
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return d.astimezone(ZoneInfo(config.TIMEZONE))
+
+
+def local_iso(utc: str) -> str:
+    return local_dt(utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def local_date(utc: str) -> str:
+    return local_dt(utc).strftime("%Y-%m-%d")
+
+
+def rel_path(conv: dict) -> str:
+    d = local_date(conv["created_at"])
+    return f"conversations/{d[:4]}/{d[5:7]}/{filename(conv)}"
+
+
 def filename(conv: dict) -> str:
-    return f"{conv['created_at'][:10]}_{slugify(conv.get('name', ''))}_{conv['uuid'][:8]}.md"
+    return f"{local_date(conv['created_at'])}_{slugify(conv.get('name', ''))}_{conv['uuid'][:8]}.md"
 
 
 def _tool_use(b: dict) -> str:
@@ -59,27 +84,28 @@ def _message(m: dict, stem: str) -> str:
     body = "\n\n".join(x for x in blocks if x)
     if not body and m.get("text"):
         body = m["text"].strip("\n")
-    return f"{who}  \n<sub>{m['created_at']}</sub>\n\n{body}".rstrip("\n")
+    return f"{who}  \n<sub>{local_iso(m['created_at'])}</sub>\n\n{body}".rstrip("\n")
 
 
 def to_markdown(conv: dict) -> str:
-    created = conv["created_at"]
+    created = local_date(conv["created_at"])
     title = conv.get("name") or EMPTY_TITLE
     projeto = conv.get("projeto")
+    origem = "code" if projeto else "web"
     out = [
         "---",
         "tags:",
         "  - tipo/conversa",
         f"  - data/{created[:4]}/{created[5:7]}",
-        f"  - origem/{'code' if projeto else 'web'}",
-        f"data: {created[:10]}",
+        f"  - origem/{origem}",
+        f"data: {created}",
+        f"origem: {origem}",
         *([f"projeto: {projeto}"] if projeto else []),
+        f"criada: {local_iso(conv['created_at'])}",
+        f"atualizada: {local_iso(conv['updated_at'])}",
+        f"uuid: {conv['uuid']}",
         "---",
         f"# {title}",
-        "",
-        f"- **Criada:** {created}",
-        f"- **Atualizada:** {conv['updated_at']}",
-        f"- **UUID:** {conv['uuid']}",
         "",
     ]
     head = "\n".join(out) + "\n"

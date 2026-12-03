@@ -13,15 +13,29 @@ _FM = re.compile(r"\A---\n(.*?)\n---(?:\n|\Z)", re.S)
 _ITEM = re.compile(r"^\s*-(?:\s+|$)")
 
 
+def _unquote(v: str) -> str:
+    return v.strip().strip("'\"")
+
+
 def read_meta(text: str, prop_tema: str = "tema", prop_palavras: str = "palavras-chave") -> tuple[str | None, list[str]]:
     m = _FM.match(text)
     if not m:
         return None, []
-    fm = m.group(1)
-    t = re.search(rf"^{re.escape(prop_tema)}: (.+)$", fm, re.M)
-    k = re.search(rf"^{re.escape(prop_palavras)}: \[(.*)\]$", fm, re.M)
-    kws = [x.strip() for x in k.group(1).split(",") if x.strip()] if k else []
-    return (t.group(1).strip() if t else None), kws
+    lines = m.group(1).split("\n")
+    t = re.search(rf"^{re.escape(prop_tema)}: (.+)$", m.group(1), re.M)
+    kws: list[str] = []
+    for i, ln in enumerate(lines):
+        if ln.startswith(prop_palavras + ":"):
+            value = ln[len(prop_palavras) + 1:].strip()
+            if value:  # em linha: [a, b] ou a, b
+                kws = [_unquote(x) for x in value.strip("[]").split(",") if _unquote(x)]
+            else:      # em lista (o Obsidian reescreve assim)
+                for nxt in lines[i + 1:]:
+                    if not _ITEM.match(nxt):
+                        break
+                    kws.append(_unquote(re.sub(r"^\s*-\s*", "", nxt)))
+            break
+    return (_unquote(t.group(1)) if t else None), [k for k in kws if k]
 
 
 def _clean_keywords(kws: list[str]) -> list[str]:
@@ -56,8 +70,13 @@ def set_meta(text: str, tema: str | None = None, kws: list[str] | None = None, *
     i = 0
     while i < len(lines):
         ln = lines[i]
-        if ln.startswith((f"{prop_tema}: ", f"{prop_palavras}: ")):
+        if ln.startswith(f"{prop_tema}: "):
             i += 1
+            continue
+        if ln.startswith(prop_palavras + ":"):  # em linha ou em lista de várias linhas
+            i += 1
+            while i < len(lines) and _ITEM.match(lines[i]):
+                i += 1
             continue
         tm = re.match(r"^tags:\s*(.*)$", ln)
         if tm and not placed:
@@ -95,6 +114,70 @@ def ensure_title(text: str, titulo: str) -> str:
     return text[:cut] + f"# {titulo.strip()}\n\n" + text[cut:]
 
 
+def _split_fm(text: str) -> tuple[list[str], str, bool]:
+    m = _FM.match(text)
+    return (m.group(1).split("\n"), text[m.end():], True) if m else ([], text, False)
+
+
+def _join_fm(lines: list[str], rest: str) -> str:
+    return "---\n" + "\n".join(lines) + "\n---\n" + rest
+
+
+def set_props(text: str, props: dict[str, str]) -> str:
+    """Grava propriedades escalares simples (`chave: valor`) no front matter, criando-o se faltar."""
+    if not props:
+        return text
+    lines, rest, _ = _split_fm(text)
+    for key, val in props.items():
+        new = f"{key}: {val}"
+        i = next((n for n, ln in enumerate(lines) if ln.startswith(f"{key}: ")), None)
+        if i is None:
+            lines.append(new)
+        else:
+            lines[i] = new
+    return _join_fm(lines, rest)
+
+
+def read_related(text: str, prop: str = "relacionadas") -> list[str]:
+    lines, _, has = _split_fm(text)
+    if not has or prop + ":" not in lines:
+        return []
+    out = []
+    for ln in lines[lines.index(prop + ":") + 1:]:
+        if not _ITEM.match(ln):
+            break
+        out.append(re.sub(r"^\s*-\s*", "", ln).strip().strip("\"'"))
+    return out
+
+
+def set_related(text: str, links: list[str] | None, prop: str = "relacionadas") -> str:
+    """Grava a lista de links como propriedade (um `[[wikilink]]` por item); lista vazia remove a propriedade."""
+    lines, rest, has = _split_fm(text)
+    if not has and not links:
+        return text
+    kept, i = [], 0
+    while i < len(lines):
+        if lines[i] == prop + ":":
+            i += 1
+            while i < len(lines) and _ITEM.match(lines[i]):
+                i += 1
+            continue
+        kept.append(lines[i])
+        i += 1
+    if links:
+        block = [prop + ":"] + [f'  - "{lk}"' for lk in links]
+        at = kept.index("tags:") if "tags:" in kept else len(kept)
+        kept[at:at] = block
+    return _join_fm(kept, rest)
+
+
+def drop_block(text: str, block: str) -> str:
+    """Remove o bloco entre marcas (e a linha em branco que o separava do resto)."""
+    a = text.index(block)
+    after = text[a + len(block):].strip("\n")
+    return text[:a].rstrip("\n") + "\n" + (f"\n{after}\n" if after else "")
+
+
 def get_block(text: str) -> str:
     a, b = text.find(START), text.find(END)
     return text[a : b + len(END)] if 0 <= a < b else ""
@@ -107,4 +190,7 @@ def keep_meta(old: str, new: str) -> str:
     block = get_block(old)
     if block and START not in out:
         out = out.rstrip("\n") + "\n\n" + block + "\n"
+    related = read_related(old)
+    if related and not read_related(out):
+        out = set_related(out, related)
     return out

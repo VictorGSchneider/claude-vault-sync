@@ -20,12 +20,24 @@ def main(argv=None, *, vault=None, state_file=None, session_file=None, projects_
     run.add_argument("--limit", type=int, default=50)
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--code", action="store_true", help="sincroniza as sessões do Claude Code (não precisa de cookie)")
+    mig = sub.add_parser("migrate", help="move Criada/Atualizada/UUID e Relacionadas das notas antigas para propriedades")
+    mig.add_argument("--write", action="store_true", help="grava (padrão: só simula)")
+    mig.add_argument("--backup-dir", type=Path, default=Path.home() / "Documents/Claude")
     sub.add_parser("status")
     sub.add_parser("serve", help="servidor MCP (stdio)")
     a = ap.parse_args(argv)
 
     if a.cmd == "status":
         print(ops.status_text(vault, state_file, session_file))
+        return 0
+    if a.cmd == "migrate":
+        from .migrate import backup_conversations, migrate_vault
+        if a.write:
+            print(f"backup: {backup_conversations(vault, a.backup_dir)}")
+        r = migrate_vault(vault, dry_run=not a.write, state_file=state_file)
+        print(f"migração: {r['alteradas']} de {r['total']} notas alteradas, {r['renomeadas']} renomeadas")
+        if not a.write:
+            print("simulação: nada foi gravado (use --write)")
         return 0
     if a.cmd == "serve":
         from .server import build_server

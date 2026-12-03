@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import VAULT
-from .notes_meta import END, START, ensure_title, get_block, has_title, read_meta, set_meta
+from .notes_meta import END, START, drop_block, ensure_title, get_block, has_title, read_meta, set_meta, set_related
 from .render import slugify
 from .sync import _atomic_write
 
@@ -47,7 +47,9 @@ class Config:
     moc_secao: str = "Notas"                                    # seção que o script mantém dentro do MOC
     moc_tag: str = "tipo/tema"
     symlinks_dir: str | None = None                             # ex.: "themes" cria themes/<tema>/ com symlinks
-    secao_relacionadas: str = "Relacionadas"
+    relacionadas_em: str = "propriedade"                        # "propriedade" (front matter) ou "corpo" (seção no fim da nota)
+    prop_relacionadas: str = "relacionadas"                     # nome da propriedade
+    secao_relacionadas: str = "Relacionadas"                    # título da seção, no modo "corpo"
     # nomes de propriedades e tags
     prop_tema: str = "tema"
     prop_palavras: str = "palavras-chave"
@@ -249,22 +251,26 @@ def _link(rel: str, title: str) -> str:
 
 def apply_links(vault: Path, notes: list[Note], links: dict, cfg: Config, dry_run: bool = True) -> dict:
     titles = {n.rel: n.title for n in notes}
+    prop = cfg.relacionadas_em == "propriedade"
     changed = 0
     for n in notes:
         path = vault / n.rel
         text = path.read_text()
-        old = get_block(text)
         rel = links.get(n.rel, [])
-        if rel:
-            body = "\n".join(f"- {_link(r, titles[r])}" for r, _ in rel)
-            block = f"{START}\n## {cfg.secao_relacionadas}\n\n{body}\n{END}"
-            new = text.replace(old, block) if old else text.rstrip("\n") + "\n\n" + block + "\n"
-        elif old:
-            a = text.index(old)
-            after = text[a + len(old):].strip("\n")
-            new = text[:a].rstrip("\n") + "\n" + (f"\n{after}\n" if after else "")
+        old = get_block(text)
+        if prop:  # migra o bloco antigo do corpo para a propriedade
+            cur = drop_block(text, old) if old else text
+            items = [_link(r, titles[r]).replace('"', "'").replace("\\", "/") for r, _ in rel]
+            new = set_related(cur, items or None, cfg.prop_relacionadas)
         else:
-            continue
+            cur = set_related(text, None, cfg.prop_relacionadas)  # se o modo mudou, a propriedade sai
+            old = get_block(cur)
+            if rel:
+                body = "\n".join(f"- {_link(r, titles[r])}" for r, _ in rel)
+                block = f"{START}\n## {cfg.secao_relacionadas}\n\n{body}\n{END}"
+                new = cur.replace(old, block) if old else cur.rstrip("\n") + "\n\n" + block + "\n"
+            else:
+                new = drop_block(cur, old) if old else cur
         if new != text:
             changed += 1
             if not dry_run:
