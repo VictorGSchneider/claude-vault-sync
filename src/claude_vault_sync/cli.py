@@ -22,7 +22,7 @@ def main(argv=None, *, vault=None, state_file=None, session_file=None, projects_
     run.add_argument("--code", action="store_true", help="sincroniza as sessões do Claude Code (não precisa de cookie)")
     mig = sub.add_parser("migrate", help="move Criada/Atualizada/UUID e Relacionadas das notas antigas para propriedades")
     mig.add_argument("--write", action="store_true", help="grava (padrão: só simula)")
-    mig.add_argument("--backup-dir", type=Path, default=Path.home() / "Documents/Claude")
+    mig.add_argument("--backup-dir", type=Path, default=Path.home() / ".local/state/claude-vault-sync/backups")
     sub.add_parser("status")
     sub.add_parser("serve", help="servidor MCP (stdio)")
     a = ap.parse_args(argv)
