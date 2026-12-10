@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from .notes_meta import keep_meta
 from .render import slugify
 from .sync import SyncReport, _atomic_write
 
@@ -29,8 +30,23 @@ def _notes_for(mem: dict, scope_tag: str, label: str, fonte: str, extra: list[st
     return out
 
 
+def _project_files(client, org: str, project: dict, slug: str) -> list[tuple[Path, str]]:
+    """Instruções e documentos do projeto, como estão na web. Documento vazio é ignorado."""
+    base = Path("projects") / slug
+    out = []
+    text = (client.get_project(org, project["uuid"]).get("prompt_template") or "").strip()
+    if text:
+        out.append((base / "Instruções.md", f"# Instruções — {project['name']}\n\n{text}\n"))
+    for d in client.list_project_docs(org, project["uuid"]):
+        if (d.get("content") or "").strip():
+            name = slugify((d.get("file_name") or "").removesuffix(".md"))  # slugify também barra "../"
+            out.append((base / "knowledge" / f"{name}.md", d["content"]))
+    return out
+
+
 def run_web_memory_sync(client, org: str, vault: Path, dry_run: bool = False) -> SyncReport:
-    """Memória e controles do claude.ai (conta + projetos) -> vault/memory/web/. Um sentido; nunca apaga."""
+    """Memória e controles do claude.ai -> vault/memory/web/; instruções e documentos -> vault/projects/.
+    Um sentido; nunca apaga."""
     rep = SyncReport()
     jobs: list[tuple[Path, str]] = []
     acc = client.get_memory(org)
@@ -43,10 +59,14 @@ def run_web_memory_sync(client, org: str, vault: Path, dry_run: bool = False) ->
         for fn, text in _notes_for(mem, "memoria/projeto", p["name"], "claude.ai /memory?project_uuid", extra):
             text = text.replace("  - memoria/projeto\n", f"  - memoria/projeto\n  - projeto/{slug}\n", 1)
             jobs.append((BASE / "projetos" / slug / fn, text))
+        jobs.extend(_project_files(client, org, p, slug))
     for rel, text in jobs:
         out = Path(vault) / rel
         if out.exists():
-            if out.read_text() == text:
+            old = out.read_text()
+            if rel.parts[0] == "projects" and old.startswith("---\n"):
+                text = keep_meta(old, text)  # tags/links que o vault-link pôs na nota
+            if old == text:
                 rep.skipped += 1
                 continue
             rep.updated += 1

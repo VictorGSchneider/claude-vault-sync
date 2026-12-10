@@ -13,9 +13,16 @@ class Fake:
     def __init__(self, acc=ACC, projs=None):
         self.acc, self.projs = acc, projs or {}
         self.calls = []
+        self.docs, self.instructions = {}, {}
 
     def list_projects(self, org):
         return [{"uuid": u, "name": n, "archived_at": None} for u, (n, _) in self.projs.items()]
+
+    def get_project(self, org, project_uuid):
+        return {"prompt_template": self.instructions.get(project_uuid, "")}
+
+    def list_project_docs(self, org, project_uuid):
+        return self.docs.get(project_uuid, [])
 
     def get_memory(self, org, project_uuid=None):
         self.calls.append(project_uuid)
@@ -80,3 +87,24 @@ def test_does_not_touch_legacy_export_files_or_delete(vault):
     run_web_memory_sync(fake, "org", vault)
     assert legacy.read_text() == "export antigo"
     assert (vault / "memory/web/projetos/projeto-alfa/Memória.md").exists()
+
+
+def test_project_docs_and_instructions_are_synced_without_losing_note_metadata(vault):
+    fake = Fake(projs={P1: ("Projeto Alfa", EMPTY)})
+    fake.docs = {P1: [{"file_name": "Cidades Inteligentes.md", "content": "# Cidades\n"},
+                      {"file_name": "vazio.md", "content": ""},
+                      {"file_name": "../../fora", "content": "x"}]}
+    fake.instructions = {P1: "Responda em PT-BR."}
+    d = vault / "projects/projeto-alfa"
+    (d / "knowledge").mkdir(parents=True)
+    doc = d / "knowledge/cidades-inteligentes.md"
+    doc.write_text("")
+    run_web_memory_sync(fake, "org", vault)
+    assert doc.read_text() == "# Cidades\n"
+    assert "Responda em PT-BR." in (d / "Instruções.md").read_text()
+    assert sorted(x.name for x in (d / "knowledge").iterdir()) == ["cidades-inteligentes.md", "fora.md"]
+    doc.write_text("---\ntema: cidades\ntags:\n  - tema/cidades\n---\n# Cidades\n")
+    run_web_memory_sync(fake, "org", vault)
+    assert "tema: cidades" in doc.read_text()
+    r = run_web_memory_sync(fake, "org", vault)
+    assert r.updated == 0

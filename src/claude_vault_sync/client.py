@@ -86,6 +86,12 @@ class ClaudeClient:
     def list_projects(self, org_id: str) -> list[dict]:
         return self._get(f"organizations/{org_id}/projects")
 
+    def get_project(self, org_id: str, project_uuid: str) -> dict:
+        return self._get(f"organizations/{org_id}/projects/{project_uuid}")
+
+    def list_project_docs(self, org_id: str, project_uuid: str) -> list[dict]:
+        return self._get(f"organizations/{org_id}/projects/{project_uuid}/docs")
+
     def get_memory(self, org_id: str, project_uuid: str | None = None) -> dict:
         q = f"?project_uuid={project_uuid}" if project_uuid else ""
         return self._get(f"organizations/{org_id}/memory{q}")
