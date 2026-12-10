@@ -165,6 +165,8 @@ How the sync behaves:
   `attachments/<note-name>/` and linked or embedded in the note. Files over 25 MB are skipped and noted
   (`CLAUDE_VAULT_MAX_FILE_MB` changes the limit). A temporary download failure counts as `falhas` and is retried on the
   next run. Published artifact pages (`claude.ai/code/artifact/…`) are not downloaded.
+- **Reasoning** is kept in a collapsed block. Newer conversations hide the full text, so the note gets the
+  step summaries the API returns.
 - **Projects**: instructions go to `projects/<project>/Instruções.md` and knowledge documents to
   `projects/<project>/knowledge/` (counted under `memória`). Nothing is deleted.
 - **Notes synced before file download existed** are not fetched again on their own. Run
@@ -417,6 +419,13 @@ For each theme `vault-link` creates (once) `<moc_dir>/<moc_nome>.md` with a titl
 keeps **only one section** of it (`moc_secao`) up to date with a list of `[[links]]` to every note of that theme.
 Anything else you write in the MOC is yours and is never touched. With `symlinks_dir` set, notes are also exposed
 as symlinks under `<symlinks_dir>/<theme>/` for browsing outside Obsidian.
+
+### Automatic tagging
+
+`vault-link auto [--limit N] [--dry-run]` classifies pending notes with your local `claude` CLI (your plan, no API key)
+and applies the result, with a backup. Claude runs with no tools, MCP or hooks, and no session is saved. Note excerpts
+are sent to Claude. Set `"auto": true` in `.vault-link.json` to run it after every `claude-vault-sync run`
+(`auto_model`, default `haiku`; `auto_limit`, default 100 notes per run).
 
 ## 8. `vault-link` configuration reference
 

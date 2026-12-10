@@ -163,3 +163,21 @@ def test_client_download_never_sends_cookie_to_another_host():
     for url in ("https://evil.example/x", "//evil.example/x", "@evil.example/x"):
         with pytest.raises(FileUnavailable):
             c.download(url, 100)
+
+
+def test_unavailable_file_already_on_disk_stays_linked(env):
+    vault, st = env
+    fake = Files([conv([], [PRESENT])])
+    run_sync(fake, vault, st)
+    fake.convs[A]["updated_at"] = "2026-12-05T00:00:00.000000Z"
+    fake.error = FileUnavailable("sandbox apagado")
+    run_sync(fake, vault, st)
+    assert "|rel.docx]]" in note(vault).read_text() and "não baixado" not in note(vault).read_text()
+
+
+def test_backfill_marks_notes_with_empty_reasoning(env):
+    vault, st = env
+    run_sync(Files([conv()]), vault, st)
+    n = note(vault)
+    n.write_text(n.read_text() + "\n<details><summary>Raciocínio</summary>\n\n\n\n</details>\n")
+    assert mark_for_backfill(vault, st) == 1

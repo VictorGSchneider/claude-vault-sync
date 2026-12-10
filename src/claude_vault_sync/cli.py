@@ -9,6 +9,20 @@ from .notify import notify_session_expired
 from .state import State
 
 
+def _auto_tag(vault: Path) -> None:
+    """Se o vault pede (`"auto": true` no .vault-link.json), classifica o que ficou pendente. Nunca derruba o sync."""
+    from . import autotag
+    from .linker import Config
+    try:
+        cfg = Config.carregar(vault)
+        if cfg.auto:
+            rep = autotag.auto_tag(vault, cfg)
+            if rep["pendentes"]:
+                print(autotag.summary(rep))
+    except Exception as e:
+        print(f"auto: falhou — {e}", file=sys.stderr)
+
+
 def main(argv=None, *, vault=None, state_file=None, session_file=None, projects_dir=None) -> int:
     vault = Path(vault or config.VAULT)
     state_file = Path(state_file or config.STATE_FILE)
@@ -23,7 +37,7 @@ def main(argv=None, *, vault=None, state_file=None, session_file=None, projects_
     mig = sub.add_parser("migrate", help="move Criada/Atualizada/UUID e Relacionadas das notas antigas para propriedades")
     mig.add_argument("--write", action="store_true", help="grava (padrão: só simula)")
     mig.add_argument("--backup-dir", type=Path, default=Path.home() / ".local/state/claude-vault-sync/backups")
-    back = sub.add_parser("backfill", help="marca conversas antigas com arquivos não baixados para o próximo run")
+    back = sub.add_parser("backfill", help="marca conversas antigas sem arquivos ou raciocínios para o próximo run")
     back.add_argument("--dry-run", action="store_true")
     sub.add_parser("status")
     sub.add_parser("serve", help="servidor MCP (stdio)")
@@ -35,7 +49,7 @@ def main(argv=None, *, vault=None, state_file=None, session_file=None, projects_
     if a.cmd == "backfill":
         from .files import mark_for_backfill
         n = mark_for_backfill(vault, State.load(state_file), dry_run=a.dry_run)
-        print(f"{n} conversas com arquivos a baixar" + (" (simulação)" if a.dry_run else
+        print(f"{n} conversas a rebaixar" + (" (simulação)" if a.dry_run else
               f"; rode: claude-vault-sync run --limit {n}" if n else ""))
         return 0
     if a.cmd == "migrate":
@@ -55,6 +69,8 @@ def main(argv=None, *, vault=None, state_file=None, session_file=None, projects_
         r, m = ops.do_code_sync(a.dry_run, vault, state_file, projects_dir)
         print(f"novas={r.new} atualizadas={r.updated} puladas={r.skipped} falhas={len(r.failed)}"
               f" | memória: novas={m.new} atualizadas={m.updated} iguais={m.skipped}")
+        if not a.dry_run:
+            _auto_tag(vault)
         return 1 if r.failed else 0
     try:
         r, m = ops.do_sync(a.limit, a.dry_run, vault, state_file, session_file)
@@ -68,6 +84,8 @@ def main(argv=None, *, vault=None, state_file=None, session_file=None, projects_
         return 3
     print(f"novas={r.new} atualizadas={r.updated} puladas={r.skipped} falhas={len(r.failed)}"
           f" | memória: novas={m.new} atualizadas={m.updated} iguais={m.skipped}")
+    if not a.dry_run:
+        _auto_tag(vault)
     return 1 if r.failed else 0
 
 

@@ -55,6 +55,10 @@ class Config:
     prop_palavras: str = "palavras-chave"
     tag_tema: str = "tema"
     tag_palavra: str = "kw"
+    # classificação automática (`vault-link auto`; com auto=true, também depois de cada sync)
+    auto: bool = False
+    auto_model: str = "haiku"
+    auto_limit: int = 100                                       # máximo de notas por execução
     # regras de ligação
     k: int = 4
     min_score: float = 2.0
@@ -353,6 +357,26 @@ def backup(vault: Path, cfg: Config, dest: Path) -> Path:
     return out
 
 
+def apply_all(vault: Path, cfg: Config, mapping: dict, dry_run: bool = True, backup_dir: Path | None = None,
+              k: int | None = None, min_score: float | None = None) -> dict:
+    """Backup, temas/palavras do mapa, links, MOCs e symlinks. dry_run só conta."""
+    saved = None if dry_run else backup(vault, cfg, backup_dir or Path(cfg.backup_dir).expanduser())
+    r = apply_mapping(vault, mapping, cfg, dry_run=dry_run) if mapping else {"aplicadas": [], "rejeitadas": []}
+    notes = load_notes(vault, cfg)
+    if dry_run and mapping:  # a prévia considera o mapa como se já estivesse gravado
+        ok = set(r["aplicadas"])
+        for n in notes:
+            v = mapping.get(n.rel) if n.rel in ok else None
+            if v:
+                n.tema = slugify(v["tema"]) if v.get("tema") else n.tema
+                if v.get("palavras") is not None:
+                    n.kws = read_meta(set_meta("---\ntags:\n---\n", "x", v["palavras"]))[1]
+    links = compute_links(notes, k or cfg.k, min_score if min_score is not None else cfg.min_score, cfg.min_shared)
+    return {**r, "backup": saved, "links": apply_links(vault, notes, links, cfg, dry_run=dry_run)["alteradas"],
+            "mocs": build_mocs(vault, cfg, dry_run=dry_run, notes=notes)["alterados"],
+            **sync_symlinks(vault, cfg, dry_run=dry_run, notes=notes)}
+
+
 def _csv(s: str | None) -> list[str] | None:
     return [x.strip() for x in s.split(",") if x.strip()] if s else None
 
@@ -375,6 +399,9 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--k", type=int)
     a.add_argument("--min-score", type=float)
     a.add_argument("--backup-dir", type=Path)
+    au = sub.add_parser("auto", help="classifica as notas pendentes com o `claude` local e grava (com backup)")
+    au.add_argument("--limit", type=int)
+    au.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
     vault = resolve_vault(args.vault)
     if args.cmd == "init":
@@ -386,30 +413,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "scan":
         print(json.dumps(scan(vault, cfg, args.offset, args.limit), ensure_ascii=False))
         return 0
+    if args.cmd == "auto":
+        from . import autotag
+        rep = autotag.auto_tag(vault, cfg, limit=args.limit, dry_run=args.dry_run)
+        print(autotag.summary(rep, args.dry_run))
+        return 1 if rep["erro"] else 0
     dry = not args.write
-    if not dry:
-        print(f"backup: {backup(vault, cfg, args.backup_dir or Path(cfg.backup_dir).expanduser())}")
-    mapping = {}
+    mapping = json.loads(args.mapa.read_text()) if args.mapa else {}
+    r = apply_all(vault, cfg, mapping, dry_run=dry, backup_dir=args.backup_dir, k=args.k, min_score=args.min_score)
+    if r["backup"]:
+        print(f"backup: {r['backup']}")
     if args.mapa:
-        mapping = json.loads(args.mapa.read_text())
-        r = apply_mapping(vault, mapping, cfg, dry_run=dry)
         print(f"temas/palavras-chave: {len(r['aplicadas'])} aplicadas, {len(r['rejeitadas'])} rejeitadas")
         for rel, why in r["rejeitadas"]:
             print(f"  rejeitada: {rel} — {why}")
-    notes = load_notes(vault, cfg)
-    if dry and mapping:  # a prévia considera o mapa como se já estivesse gravado
-        ok = set(r["aplicadas"])
-        for n in notes:
-            v = mapping.get(n.rel) if n.rel in ok else None
-            if v:
-                n.tema = slugify(v["tema"]) if v.get("tema") else n.tema
-                if v.get("palavras") is not None:
-                    n.kws = read_meta(set_meta("---\ntags:\n---\n", "x", v["palavras"]))[1]
-    links = compute_links(notes, args.k or cfg.k, args.min_score if args.min_score is not None else cfg.min_score, cfg.min_shared)
-    print(f"links: {apply_links(vault, notes, links, cfg, dry_run=dry)['alteradas']} notas com 'Relacionadas' novas/alteradas")
-    print(f"MOCs: {build_mocs(vault, cfg, dry_run=dry, notes=notes)['alterados']} criados/alterados")
-    s = sync_symlinks(vault, cfg, dry_run=dry, notes=notes)
-    print(f"symlinks: +{s['criados']} / -{s['removidos']}")
+    print(f"links: {r['links']} notas com 'Relacionadas' novas/alteradas")
+    print(f"MOCs: {r['mocs']} criados/alterados")
+    print(f"symlinks: +{r['criados']} / -{r['removidos']}")
     if dry:
         print("simulação: nada foi gravado (use --write)")
     return 0
