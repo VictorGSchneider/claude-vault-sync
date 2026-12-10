@@ -23,12 +23,20 @@ def main(argv=None, *, vault=None, state_file=None, session_file=None, projects_
     mig = sub.add_parser("migrate", help="move Criada/Atualizada/UUID e Relacionadas das notas antigas para propriedades")
     mig.add_argument("--write", action="store_true", help="grava (padrão: só simula)")
     mig.add_argument("--backup-dir", type=Path, default=Path.home() / ".local/state/claude-vault-sync/backups")
+    back = sub.add_parser("backfill", help="marca conversas antigas com arquivos não baixados para o próximo run")
+    back.add_argument("--dry-run", action="store_true")
     sub.add_parser("status")
     sub.add_parser("serve", help="servidor MCP (stdio)")
     a = ap.parse_args(argv)
 
     if a.cmd == "status":
         print(ops.status_text(vault, state_file, session_file))
+        return 0
+    if a.cmd == "backfill":
+        from .files import mark_for_backfill
+        n = mark_for_backfill(vault, State.load(state_file), dry_run=a.dry_run)
+        print(f"{n} conversas com arquivos a baixar" + (" (simulação)" if a.dry_run else
+              f"; rode: claude-vault-sync run --limit {n}" if n else ""))
         return 0
     if a.cmd == "migrate":
         from .migrate import backup_conversations, migrate_vault

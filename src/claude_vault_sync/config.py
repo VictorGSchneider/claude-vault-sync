@@ -7,6 +7,7 @@ VAULT = Path(os.environ.get("CLAUDE_VAULT_DIR") or Path.home() / "Documents/clau
 CODE_PROJECTS = Path.home() / ".claude/projects"
 STATE_FILE = Path.home() / ".local/state/claude-vault-sync/state.json"
 TIMEZONE = os.environ.get("CLAUDE_VAULT_TZ", "").strip() or "America/Sao_Paulo"  # fuso das datas/horas das notas
+MAX_FILE_BYTES = int(os.environ.get("CLAUDE_VAULT_MAX_FILE_MB") or 25) * 1_000_000  # por arquivo baixado
 ENV_VAR = "CLAUDE_VAULT_SESSION_KEY"
 RENEW_HINT = "Rode `claude-vault-session` e cole o novo sessionKey do claude.ai."
 

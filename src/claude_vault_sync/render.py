@@ -53,8 +53,12 @@ def _tool_use(b: dict) -> str:
     return f"{head}\n> `{raw}`"
 
 
-def _block(b: dict) -> str | None:
+def _block(b: dict, links: dict) -> str | None:
     t = b.get("type")
+    if t == "tool_result" and b.get("name") == "present_files":
+        made = [links[x["file_path"]] for x in b.get("content") or [] if x.get("file_path") in links]
+        if made:
+            return "\n\n".join(f"**Gerado:** {x}" for x in made)
     if t == "text":
         return (b.get("text") or "").strip("\n") or None
     if t == "thinking":
@@ -72,22 +76,23 @@ def attachment_name(a: dict) -> str:
     return a.get("file_name") or "sem-nome"
 
 
-def _message(m: dict, stem: str) -> str:
+def _message(m: dict, stem: str, links: dict) -> str:
     who = "## 👤 Humano" if m["sender"] == "human" else "## 🤖 Claude"
-    blocks = [_block(b) for b in m.get("content") or []]
+    blocks = [_block(b, links) for b in m.get("content") or []]
     for a in m.get("attachments") or []:
         n = attachment_name(a)
         lines = len((a.get("extracted_content") or "").splitlines())
         blocks.append(f"**Anexo:** [[attachments/{stem}/{n}|{n}]] · {lines} linhas")
     for f in m.get("files") or []:
-        blocks.append(f"🖼️ Arquivo: {f.get('file_name', '')} ({f.get('file_uuid', '')})")
+        link = links.get(f.get("file_uuid"))
+        blocks.append(link or f"🖼️ Arquivo: {f.get('file_name', '')} ({f.get('file_uuid', '')})")
     body = "\n\n".join(x for x in blocks if x)
     if not body and m.get("text"):
         body = m["text"].strip("\n")
     return f"{who}  \n<sub>{local_iso(m['created_at'])}</sub>\n\n{body}".rstrip("\n")
 
 
-def to_markdown(conv: dict) -> str:
+def to_markdown(conv: dict, links: dict | None = None) -> str:
     created = local_date(conv["created_at"])
     title = conv.get("name") or EMPTY_TITLE
     projeto = conv.get("projeto")
@@ -114,5 +119,5 @@ def to_markdown(conv: dict) -> str:
         head += f"<details><summary>Resumo</summary>\n\n{summary}\n\n</details>\n\n"
     head += "---\n\n"
     stem = filename(conv)[:-3]
-    msgs = "\n\n".join(_message(m, stem) for m in conv.get("chat_messages") or [])
+    msgs = "\n\n".join(_message(m, stem, links or {}) for m in conv.get("chat_messages") or [])
     return head + (msgs + "\n" if msgs else "")

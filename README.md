@@ -161,6 +161,12 @@ How the sync behaves:
   really changed (a new session title, a rewritten transcript) or a note has no record yet, the note is regenerated
   once; `tema`, `palavras-chave` and `relacionadas` are preserved in that case too.
 - **Attachments** with extracted text go to `attachments/<note-name>/<file>.md` and link back to the conversation.
+- **Files** (images, PDFs, uploads and the files Claude generated and presented) are downloaded to
+  `attachments/<note-name>/` and linked or embedded in the note. Files over 25 MB are skipped and noted
+  (`CLAUDE_VAULT_MAX_FILE_MB` changes the limit). A temporary download failure counts as `falhas` and is retried on the
+  next run. Published artifact pages (`claude.ai/code/artifact/…`) are not downloaded.
+- **Notes synced before file download existed** are not fetched again on their own. Run
+  `claude-vault-sync backfill` once (`--dry-run` only counts), then `claude-vault-sync run --limit <that number>`.
 - **Index.** `conversations/Conversations Index.md` is updated incrementally, grouped by month.
 - **Memory** is mirrored one way: `memory/web/` (account and projects) and `memory/code/<project>/`.
 - **Exit codes:** `0` ok · `1` some conversations failed · `2` session cookie missing/expired · `3` blocked by

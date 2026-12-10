@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from . import config
 from .client import BlockedError
 from .config import AuthError
+from .files import EPOCH, fetch_files
 from .notes_meta import keep_meta
 from .render import EMPTY_TITLE, attachment_name, filename, local_date, rel_path, to_markdown
 from .state import State
@@ -123,11 +124,12 @@ def run_sync(client, vault: Path, state: State, limit: int = 50, dry_run: bool =
                 continue
             rel = state.path_of(uuid) or rel_path(conv)
             path = vault / rel
-            text = to_markdown(conv)
-            if path.exists():
-                old = path.read_text()
-                if uuid not in old:
-                    raise FileExistsError(f"{rel} pertence a outra conversa")
+            old = path.read_text() if path.exists() else None
+            if old is not None and uuid not in old:
+                raise FileExistsError(f"{rel} pertence a outra conversa")
+            links, retry = fetch_files(client, org, vault, conv, path.stem)
+            text = to_markdown(conv, links)
+            if old is not None:
                 text = keep_meta(old, text)
             _atomic_write(path, text)
             _write_attachments(vault, conv, path.stem)
@@ -136,9 +138,13 @@ def run_sync(client, vault: Path, state: State, limit: int = 50, dry_run: bool =
         except Exception:
             rep.failed.append(uuid)
             continue
-        state.set(uuid, meta["updated_at"], rel)
+        # falha temporária num arquivo: a nota fica gravada, mas a conversa volta no próximo sync
+        state.set(uuid, EPOCH if retry else meta["updated_at"], rel)
         state.save()
         touched.append((conv, rel))
+        if retry:
+            rep.failed.append(uuid)
+            continue
         rep.updated += bool(known)
         rep.new += not known
     if not dry_run:
