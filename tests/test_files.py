@@ -100,6 +100,18 @@ def test_declared_size_over_limit_is_not_requested(env, monkeypatch):
     assert fake.urls == [] and "maior que" in note(vault).read_text()
 
 
+def test_large_file_already_on_disk_stays_linked_under_the_default_limit(env, monkeypatch):
+    vault, st = env
+    fake = Files([conv([UPLOAD], [PRESENT])])
+    run_sync(fake, vault, st)
+    fake.convs[A]["updated_at"] = "2026-12-05T00:00:00.000000Z"
+    fake.error, fake.urls = FileTooBig("x"), []
+    monkeypatch.setattr(config, "MAX_FILE_BYTES", 2)
+    run_sync(fake, vault, st)
+    t = note(vault).read_text()
+    assert "não baixado" not in t and "|rel.docx]]" in t and "x1.zip|" in t
+
+
 def test_transient_failure_writes_note_and_retries_next_run(env):
     vault, st = env
     fake = Files([conv([IMG])], error=TimeoutError())

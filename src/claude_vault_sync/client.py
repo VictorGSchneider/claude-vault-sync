@@ -51,7 +51,7 @@ class ClaudeClient:
             raise FileUnavailable(f"endereço fora do claude.ai: {url}")
         origin = "{0.scheme}://{0.netloc}".format(urlsplit(self._base))
         time.sleep(max(0.0, self._pause - (time.monotonic() - self._last)))
-        r = self._http.get(origin + url, timeout=120, stream=True)
+        r = self._http.get(origin + url, timeout=900, stream=True)  # arquivos grandes
         try:
             if r.status_code == 401:
                 raise AuthError(f"Sessão recusada (HTTP 401). {RENEW_HINT}")
