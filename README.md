@@ -165,6 +165,8 @@ How the sync behaves:
   `attachments/<note-name>/` and linked or embedded in the note. Files over 25 MB are skipped and noted
   (`CLAUDE_VAULT_MAX_FILE_MB` changes the limit). A temporary download failure counts as `falhas` and is retried on the
   next run. Published artifact pages (`claude.ai/code/artifact/…`) are not downloaded.
+- **Projects**: instructions go to `projects/<project>/Instruções.md` and knowledge documents to
+  `projects/<project>/knowledge/` (counted under `memória`). Nothing is deleted.
 - **Notes synced before file download existed** are not fetched again on their own. Run
   `claude-vault-sync backfill` once (`--dry-run` only counts), then `claude-vault-sync run --limit <that number>`.
 - **Index.** `conversations/Conversations Index.md` is updated incrementally, grouped by month.

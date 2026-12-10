@@ -72,14 +72,19 @@ def fetch_files(client, org: str, vault: Path, conv: dict, stem: str) -> tuple[d
         try:
             if not url:
                 raise FileUnavailable("sem origem")
-            if size and size > limit:
-                raise FileTooBig(name)
             if not (immutable and path.is_file()):
-                data = client.download(url, limit)
-                folder.mkdir(parents=True, exist_ok=True)
-                tmp = folder / f"{name}.tmp"
-                tmp.write_bytes(data)
-                os.replace(tmp, path)
+                try:
+                    if size and size > limit:
+                        raise FileTooBig(name)
+                    data = client.download(url, limit)
+                except FileTooBig:
+                    if not path.is_file():  # já baixado antes com um limite maior: mantém o link
+                        raise
+                else:
+                    folder.mkdir(parents=True, exist_ok=True)
+                    tmp = folder / f"{name}.tmp"
+                    tmp.write_bytes(data)
+                    os.replace(tmp, path)
         except (AuthError, BlockedError):
             raise
         except FileTooBig:

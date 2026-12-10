@@ -51,7 +51,7 @@ class ClaudeClient:
             raise FileUnavailable(f"endereço fora do claude.ai: {url}")
         origin = "{0.scheme}://{0.netloc}".format(urlsplit(self._base))
         time.sleep(max(0.0, self._pause - (time.monotonic() - self._last)))
-        r = self._http.get(origin + url, timeout=120, stream=True)
+        r = self._http.get(origin + url, timeout=900, stream=True)  # arquivos grandes
         try:
             if r.status_code == 401:
                 raise AuthError(f"Sessão recusada (HTTP 401). {RENEW_HINT}")
@@ -85,6 +85,12 @@ class ClaudeClient:
 
     def list_projects(self, org_id: str) -> list[dict]:
         return self._get(f"organizations/{org_id}/projects")
+
+    def get_project(self, org_id: str, project_uuid: str) -> dict:
+        return self._get(f"organizations/{org_id}/projects/{project_uuid}")
+
+    def list_project_docs(self, org_id: str, project_uuid: str) -> list[dict]:
+        return self._get(f"organizations/{org_id}/projects/{project_uuid}/docs")
 
     def get_memory(self, org_id: str, project_uuid: str | None = None) -> dict:
         q = f"?project_uuid={project_uuid}" if project_uuid else ""
