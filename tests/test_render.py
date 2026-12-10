@@ -146,3 +146,11 @@ def test_timezone_is_configurable(monkeypatch):
     monkeypatch.setattr(config, "TIMEZONE", "UTC")
     md = to_markdown(LATE)
     assert "criada: 2026-03-01T01:30:00\n" in md and "data: 2026-03-01\n" in md and filename(LATE).startswith("2026-03-01_")
+
+
+def test_reasoning_uses_summaries_when_text_is_hidden_and_omits_empty_blocks():
+    from claude_vault_sync.render import _block
+    s = {"type": "thinking", "thinking": "", "summaries": [{"summary": "Primeiro."}, {"summary": "Depois."}]}
+    assert _block(s, {}) == "<details><summary>Raciocínio</summary>\n\n- Primeiro.\n- Depois.\n\n</details>"
+    assert "texto inteiro" in _block(dict(s, thinking="texto inteiro"), {})
+    assert _block({"type": "thinking", "thinking": "", "summaries": []}, {}) is None

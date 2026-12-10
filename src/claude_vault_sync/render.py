@@ -62,7 +62,11 @@ def _block(b: dict, links: dict) -> str | None:
     if t == "text":
         return (b.get("text") or "").strip("\n") or None
     if t == "thinking":
-        body = (b.get("thinking") or "").strip()
+        # nas conversas novas o texto vem oculto: a API só entrega os resumos
+        body = (b.get("thinking") or "").strip() or "\n".join(
+            f"- {s['summary'].strip()}" for s in b.get("summaries") or [] if (s.get("summary") or "").strip())
+        if not body:
+            return None
         return f"<details><summary>Raciocínio</summary>\n\n{body}\n\n</details>"
     if t == "tool_use":
         return _tool_use(b)

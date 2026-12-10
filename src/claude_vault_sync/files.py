@@ -10,8 +10,9 @@ from .config import AuthError
 from .state import State
 
 _UNSAFE = re.compile(r'[\\/:*?"<>|#^\[\]\x00-\x1f]+')
-# marcas das notas escritas antes de os arquivos serem baixados
-_OLD = re.compile(r"^(?:🖼️ Arquivo: |> ↳ resultado de \*\*present_files\*\*)", re.M)
+# marcas das notas antigas: arquivos não baixados e raciocínio gravado em branco
+_OLD = re.compile(r"^(?:🖼️ Arquivo: |> ↳ resultado de \*\*present_files\*\*|"
+                  r"<details><summary>Raciocínio</summary>\n{4}</details>)", re.M)
 _UUID = re.compile(r"^uuid: (\S+)", re.M)
 EPOCH = "1970-01-01T00:00:00+00:00"  # estado "desatualizado": a conversa é buscada de novo
 
@@ -91,8 +92,9 @@ def fetch_files(client, org: str, vault: Path, conv: dict, stem: str) -> tuple[d
             links[key] = f"📎 {label} — não baixado (maior que {limit // 1_000_000} MB)"
             continue
         except FileUnavailable:
-            links[key] = f"📎 {label} — não baixado (indisponível)"
-            continue
+            if not path.is_file():  # o sandbox some com o tempo: o que já foi baixado continua ligado
+                links[key] = f"📎 {label} — não baixado (indisponível)"
+                continue
         except Exception:
             links[key] = f"📎 {label} — não baixado (falhou; nova tentativa no próximo sync)"
             transient = True
